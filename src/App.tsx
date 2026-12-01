@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import './App.css'
+import { chineseCurriculum, chineseThemeLabels } from './data/chineseCurriculum'
 import { curriculum, getItemById, mergeCurriculum, normalizeCustomCurriculum } from './data/curriculum'
+import { getMathQuestionsByTopic, mathTopicLabels, spatialQuestionVisuals } from './data/mathCurriculum'
 import { inventoryCatalog, recipes, shopItems } from './data/economy'
 import {
   buyShopItem,
@@ -11,11 +13,30 @@ import {
   drawLottery,
   getDailyLotteryStats,
   harvestPlot,
+  invitePartner,
   plantInPlot,
+  syncLegacyIngredients,
 } from './game/economy'
 import { balanceMissionSkills, createInitialState, generateDailyMission, isListeningChoiceItem, todayKey } from './game/missionGenerator'
-import { getMasteryScore, updateMastery } from './game/mastery'
-import { listenAndScore, isSpeechRecognitionSupported } from './speech/recognition'
+import { updateMastery } from './game/mastery'
+import {
+  canUpgradeCard,
+  drawCard,
+  getAvailableCardDraws,
+  getTotalCardCount,
+  hasSummonedPartner,
+  isAdventureUnlocked,
+  updateMasteryPoints,
+  upgradeCard,
+} from './game/cards'
+import { adventureWorlds, cardTemplates, cardUpgradeChain, CARD_UPGRADE_COST, getCardTemplate, rarityLabel } from './data/cards'
+import { getWorldConfig } from './data/adventureWorlds'
+import { AdventureBattle } from './components/AdventureBattle'
+import { getAvailablePartners } from './game/adventureBattle'
+import type { SelectedBattleCard } from './game/adventureBattle'
+import type { AdventureBattleReward, AdventureWorld, CardInstance } from './types'
+import { formatPinyinSyllables, getChineseDailyTasks, getChineseItemById } from './game/chinesePractice'
+import { isSpeechRecognitionSupported, startHoldToScore } from './speech/recognition'
 import { speakText, stopSpeaking } from './speech/tts'
 import {
   clearLegacyBrowserStorage,
@@ -33,15 +54,19 @@ import {
   getEventLog,
   loadCurriculumFromDb,
   saveCurriculumToDb,
+  deleteCurriculumBySource,
 } from './storage/db'
 import type { EventLogEntry, SnapshotSummary } from './storage/db'
-import type { GameState, GardenPlot, InventoryKey, LearningItem, Level, MissionTask, PracticeResult, SkillType } from './types'
+import type { ChineseLearningItem, ChinesePracticeTask, ChineseSkillType, GameState, GardenPlot, InventoryKey, LearningItem, Level, MissionTask, PracticeResult, SkillType } from './types'
+import type { MathQuestion, MathTopic } from './data/mathCurriculum'
 
-type View = 'garden' | 'practice' | 'warehouse' | 'shop' | 'lottery' | 'factory' | 'partners' | 'words' | 'parent'
+type View = 'garden' | 'practice' | 'warehouse' | 'shop' | 'lottery' | 'factory' | 'partners' | 'words' | 'parent' | 'cards'
+
+type PracticeSubject = 'english' | 'chinese' | 'math'
 
 type GardenZone = 'field' | 'coop'
 
-type PrizePopup = { id: string; itemKey?: InventoryKey; text: string; title?: string }
+type PrizePopup = { id: string; itemKey?: InventoryKey; text: string; title?: string; power?: number; manual?: boolean; partnerImageSrc?: string; isStars?: boolean }
 
 type SlotResultKey = InventoryKey | 'star'
 
@@ -53,6 +78,21 @@ type CraftAnimation = {
   outputKey: InventoryKey
 }
 
+type TreatOffering = Partial<Record<InventoryKey, number>>
+
+type TreatAnimation = {
+  id: string
+  characterId: string
+  characterName: string
+  characterClassName: string
+  characterImageSrc?: string
+  characterPower: number
+  offeringKeys: InventoryKey[]
+  offerings: TreatOffering
+}
+
+const treatItemKeys: InventoryKey[] = ['strawberryBoba', 'iceStrawberryBoba', 'eggTart', 'strawberryCake']
+
 const defaultFieldCareRequirement = 2
 const getFieldCareRequirement = (plotKind?: GardenPlot['kind']) => (plotKind === 'teaLeaf' ? 1 : defaultFieldCareRequirement)
 
@@ -60,23 +100,88 @@ type PracticeStep = 'ready' | 'heard' | 'listening' | 'result'
 
 type PracticeFeedback = { id: string; stars: number; score: number; transcript?: string; message: string } | null
 
-type UiIconKey = 'star' | 'garden' | 'slotMachine' | 'gachaMachine' | 'factory' | 'emptyField' | 'coop'
+type ChineseFeedback = { id: string; stars: number; score: number; message: string; input: string; answer: string } | null
+type MathFeedback = { id: string; stars: number; score: number; message: string; selectedChoice: string; answer: string } | null
+
+const mathCoreTopics: MathTopic[] = ['addition', 'subtraction', 'multiplication', 'division']
+const mathLogicTopics: MathTopic[] = [
+  'logic-pattern',
+  'logic-compare',
+  'logic-classify',
+  'logic-order',
+  'logic-reasoning',
+  'spatial-direction',
+  'spatial-mirror',
+  'spatial-shape',
+  'spatial-position',
+  'spatial-path',
+]
+
+const buildDailyMathQuestions = (date: string) => {
+  const pickByTopic = (topic: MathTopic, count: number) => getMathQuestionsByTopic(topic)
+    .slice()
+    .sort((left, right) => simpleHash(`${date}-${topic}-${left.id}`) - simpleHash(`${date}-${topic}-${right.id}`))
+    .slice(0, count)
+
+  const coreQuestions = mathCoreTopics.flatMap((topic) => pickByTopic(topic, 3))
+  const logicPool = mathLogicTopics.flatMap((topic) => pickByTopic(topic, 1))
+    .sort((left, right) => simpleHash(`${date}-logic-${left.id}`) - simpleHash(`${date}-logic-${right.id}`))
+
+  const selected = [...coreQuestions, ...logicPool.slice(0, 3)]
+  return selected.sort((left, right) => simpleHash(`${date}-math-order-${left.id}`) - simpleHash(`${date}-math-order-${right.id}`))
+}
+
+const isSpatialQuestion = (question: MathQuestion) => question.topic.startsWith('spatial-')
+
+const getMathPromptForSpeech = (question: MathQuestion) => {
+  if (!isSpatialQuestion(question)) {
+    return question.prompt
+      .replace(/\+/g, ' 加 ')
+      .replace(/-/g, ' 减 ')
+      .replace(/×/g, ' 乘以 ')
+      .replace(/÷/g, ' 除以 ')
+      .replace(/=/g, ' 等于 ')
+      .replace(/\?/g, ' 多少呢？')
+  }
+
+  const visual = spatialQuestionVisuals[question.id]
+  return visual?.promptLabel ? `${question.prompt}。${visual.promptLabel}` : question.prompt
+}
+const chineseSkillLabel: Record<ChineseSkillType, string> = {
+  hanziSpeak: '认字说出来',
+  imageMatch: '图文连线',
+  pinyinSpeak: '拼音跟读',
+  pinyinType: '拼音打字',
+}
+
+const isCurrentChineseSkill = (skill: string) => skill === 'hanziSpeak' || skill === 'imageMatch' || skill === 'pinyinSpeak' || skill === 'pinyinType'
+
+const getChineseAudioText = (item: ChineseLearningItem, skill: ChineseSkillType) =>
+  skill === 'hanziSpeak' ? item.hanzi : item.audioText ?? item.pinyin
+
+const getChineseListenText = (item: ChineseLearningItem, skill: ChineseSkillType) => {
+  const audioText = getChineseAudioText(item, skill)
+  return skill === 'pinyinSpeak' ? `${audioText}。${audioText}。${audioText}。` : audioText
+}
+
+type UiIconKey = 'star' | 'garden' | 'slotMachine' | 'gachaMachine' | 'factory' | 'emptyField' | 'coop' | 'popup'
 
 const uiIcons: Record<UiIconKey, { label: string; src: string }> = {
   star: { label: '星星', src: '/items/星星.png' },
   garden: { label: '啵啵小屋', src: '/items/啵啵小屋.png' },
   slotMachine: { label: '老虎机', src: '/items/老虎机.png' },
   gachaMachine: { label: '扭蛋机', src: '/items/扭蛋机.png' },
+  popup: { label: '弹窗', src: '/items/弹窗icon.png' },
   factory: { label: '工厂', src: '/items/工厂.png' },
   emptyField: { label: '空田地', src: '/items/空地.png' },
   coop: { label: '鸡窝', src: '/items/鸡窝.png' },
 }
 
 const characters = [
-  { id: 'round-hero', name: '星之卡比', points: 0, className: 'pink', imageSrc: '/partners/kabi.png' },
-  { id: 'star-knight', name: '魅塔骑士', points: 10, className: 'blue', imageSrc: '/partners/meita.png' },
-  { id: 'hammer-king', name: '瓦豆鲁迪', points: 20, className: 'yellow', imageSrc: '/partners/wadou.png' },
-  { id: 'orange-helper', name: '帝帝帝大王', points: 30, className: 'orange', imageSrc: '/partners/king.png' },
+  { id: 'round-hero', name: '星之卡比', points: 0, basePower: 5, maxPower: 20, className: 'pink', imageSrc: '/partners/kabi.png' },
+  { id: 'star-knight', name: '魅塔骑士', points: 10, basePower: 10, maxPower: 20, className: 'blue', imageSrc: '/partners/meita.png' },
+  { id: 'hammer-king', name: '瓦豆鲁迪', points: 20, basePower: 20, maxPower: 30, className: 'yellow', imageSrc: '/partners/wadou.png' },
+  { id: 'orange-helper', name: '帝帝帝大王', points: 30, basePower: 30, maxPower: 50, className: 'orange', imageSrc: '/partners/king.png' },
 ]
 
 const gardenInventoryKeys: InventoryKey[] = ['strawberrySeed', 'wheatSeed', 'teaLeafSeed', 'sunlight', 'raindrop', 'chicken', 'chickenFeed']
@@ -88,8 +193,20 @@ const fieldPlotIds = new Set(['plot-1', 'plot-2', 'plot-3', 'plot-4'])
 const isInventoryKey = (value: string): value is InventoryKey => value in inventoryCatalog
 
 const makeResultId = () => `result-${Date.now()}-${Math.random().toString(16).slice(2)}`
+const clampSpeechRate = (value: number) => Math.min(1.2, Math.max(0.45, value))
 
 const normalizeSpelling = (text: string) => text.toLowerCase().replace(/[^a-z]/g, '')
+
+const getElementEmoji = (element: string): string => {
+  switch (element) {
+    case 'fire': return '🔥'
+    case 'water': return '💧'
+    case 'electric': return '⚡'
+    case 'wood': return '🌳'
+    case 'rain': return '🌧️'
+    default: return '✨'
+  }
+}
 
 const simpleHash = (text: string) => {
   let value = 0
@@ -112,9 +229,28 @@ const buildListeningChoices = (target: LearningItem | undefined, items: Learning
     .sort((left, right) => simpleHash(`${date}-${target.id}-choice-${left.id}`) - simpleHash(`${date}-${target.id}-choice-${right.id}`))
 }
 
+const buildChineseMatchItems = (target: ChineseLearningItem | undefined, date: string) => {
+  if (!target) return []
+  const wordItems = chineseCurriculum.filter((item) => item.theme !== 'pinyin' && item.id !== target.id)
+  const sameTheme = wordItems.filter((item) => item.theme === target.theme)
+  const pool = [...sameTheme, ...wordItems.filter((item) => item.theme !== target.theme)]
+  return [target, ...pool
+    .sort((left, right) => simpleHash(`${date}-${target.id}-match-${left.id}`) - simpleHash(`${date}-${target.id}-match-${right.id}`))
+    .slice(0, 4)]
+}
+
+const chineseMatchColorKeys = ['red', 'blue', 'green', 'red', 'blue'] as const
+
+const getChineseMatchColorKey = (items: ChineseLearningItem[], itemId: string) =>
+  chineseMatchColorKeys[Math.max(items.findIndex((item) => item.id === itemId), 0) % chineseMatchColorKeys.length]
+
+const getChineseTaskMaxStars = (skill: ChineseSkillType) => skill === 'hanziSpeak' ? 1 : 3
+
 function App() {
   const speechRunId = useRef(0)
+  const holdToSpeakRef = useRef<ReturnType<typeof startHoldToScore> | null>(null)
   const craftTimerRef = useRef<number | null>(null)
+  const treatTimerRef = useRef<number | null>(null)
   const loadedUserRef = useRef<string | null>(null)
   const [currentUser, setCurrentUser] = useState(() => getActiveUsername())
   const [state, setState] = useState<GameState>(() => createInitialState())
@@ -123,6 +259,7 @@ function App() {
   const [loginPassword, setLoginPassword] = useState('')
   const [loginMessage, setLoginMessage] = useState('')
   const [view, setView] = useState<View>('garden')
+  const [practiceSubject, setPracticeSubject] = useState<PracticeSubject>('english')
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [feedback, setFeedback] = useState('')
@@ -131,6 +268,9 @@ function App() {
   const [slotRolling, setSlotRolling] = useState(false)
   const [slotResult, setSlotResult] = useState<SlotResultKey[] | null>(null)
   const [craftAnimation, setCraftAnimation] = useState<CraftAnimation | null>(null)
+  const [treatAnimation, setTreatAnimation] = useState<TreatAnimation | null>(null)
+  const [pendingPartnerId, setPendingPartnerId] = useState<string | null>(null)
+  const [pendingOfferings, setPendingOfferings] = useState<TreatOffering>({})
   const [selectedWordId, setSelectedWordId] = useState(curriculum[0]?.id ?? '')
   const [wordThemeFilter, setWordThemeFilter] = useState('all')
   const [wordSearch, setWordSearch] = useState('')
@@ -143,12 +283,54 @@ function App() {
   const [speaking, setSpeaking] = useState(false)
   const [listeningAttempts, setListeningAttempts] = useState<Record<string, number>>({})
   const [spellingInput, setSpellingInput] = useState('')
+  const [selectedChineseTaskId, setSelectedChineseTaskId] = useState<string | null>(null)
+  const [chineseFeedback, setChineseFeedback] = useState<ChineseFeedback>(null)
+  const [selectedChineseMatchImageId, setSelectedChineseMatchImageId] = useState<string | null>(null)
+  const [chineseMatchPairs, setChineseMatchPairs] = useState<Record<string, string>>({})
+  const [selectedMathQuestionId, setSelectedMathQuestionId] = useState<string | null>(null)
+  const [mathFeedback, setMathFeedback] = useState<MathFeedback>(null)
+  const [mathCompletedIds, setMathCompletedIds] = useState<string[]>([])
+  const [mathStars, setMathStars] = useState<Record<string, number>>({})
+  const [adventureBattleOpen, setAdventureBattleOpen] = useState(false)
+  const [worldEntryPopup, setWorldEntryPopup] = useState<AdventureWorld | null>(null)
+  const [worldEntryPartnerId, setWorldEntryPartnerId] = useState<string | null>(null)
+  const [worldEntrySelectedCards, setWorldEntrySelectedCards] = useState<SelectedBattleCard[]>([])
+  const [worldEntryExpanding, setWorldEntryExpanding] = useState(false)
+  const [battleSelectedPartnerId, setBattleSelectedPartnerId] = useState<string | null>(null)
+  const [battleSelectedCards, setBattleSelectedCards] = useState<SelectedBattleCard[]>([])
+
+  const maxWorldAdventuresPerDay = 3
+  const getWorldAdventureCountToday = (worldId: string) => {
+    const record = state.worldAdventureRuns?.[worldId]
+    return record?.date === todayKey() ? record.count : 0
+  }
 
   const activeCurriculum = useMemo(() => mergeCurriculum(state.customCurriculum), [state.customCurriculum])
   const todayMission = useMemo(() => generateDailyMission(state), [state])
   const activeTask = todayMission.tasks.find((task) => task.id === activeTaskId) ?? todayMission.tasks[0]
   const activeItem = activeTask ? getItemById(activeTask.itemId, activeCurriculum) : undefined
   const activeTaskIndex = todayMission.tasks.findIndex((task) => task.id === activeTask?.id)
+
+  /** 探险战斗结束：结算奖励到 GameState */
+  const handleAdventureBattleEnd = (reward: AdventureBattleReward) => {
+    setState((prev) => {
+      const nextInventory = { ...prev.inventory }
+      reward.rewardItems.forEach(({ key, amount }) => {
+        nextInventory[key] = (nextInventory[key] ?? 0) + amount
+      })
+
+      return {
+        ...prev,
+        totalStars: prev.totalStars + reward.stars,
+        starBank: prev.starBank + reward.stars,
+        cardFragments: (prev.cardFragments ?? 0) + reward.cardFragments,
+        worldCurrency: (prev.worldCurrency ?? 0) + reward.worldCurrency,
+        partnerExp: (prev.partnerExp ?? 0) + reward.partnerExp,
+        inventory: nextInventory,
+        ingredients: syncLegacyIngredients(nextInventory),
+      }
+    })
+  }
 
   useEffect(() => {
     clearLegacyBrowserStorage()
@@ -191,7 +373,49 @@ function App() {
         }
       })
     }
+
+    // 如果今日任务存在但数量不足（例如清理了过时条目），自动补足并持久化
+    const todayMissionInState = state.missions.find((mission) => mission.date === todayKey())
+    if (todayMissionInState && todayMissionInState.tasks.length < 10) {
+      setState((current) => {
+        const currentDate = todayKey()
+        const existing = current.missions.find((mission) => mission.date === currentDate)
+        if (!existing || existing.tasks.length >= 10) return current
+        const replenished = generateDailyMission(current)
+        return {
+          ...current,
+          missions: current.missions.map((mission) =>
+            mission.date === currentDate ? replenished : mission,
+          ),
+        }
+      })
+    }
   }, [state.missions, storageReady, currentUser])
+
+  useEffect(() => {
+    if (!storageReady || !currentUser) return
+    const currentDate = todayKey()
+    const hasTodayChineseTasks = state.chineseTasks.some((task) => task.date === currentDate)
+    const hasOldChineseTasks = state.chineseTasks.some((task) => task.date === currentDate && !isCurrentChineseSkill(task.skill))
+    const hasMissingChineseItems = state.chineseTasks.some((task) => task.date === currentDate && !getChineseItemById(task.itemId))
+    const hasMissingChineseMatchTask = state.chineseTasks.filter((task) => task.date === currentDate && task.skill === 'imageMatch').length < 2
+    if (hasTodayChineseTasks && !hasOldChineseTasks && !hasMissingChineseItems && !hasMissingChineseMatchTask) return
+
+    setState((current) => {
+      const currentHasTodayTasks = current.chineseTasks.some((task) => task.date === currentDate)
+      const currentHasOldTasks = current.chineseTasks.some((task) => task.date === currentDate && !isCurrentChineseSkill(task.skill))
+      const currentHasMissingItems = current.chineseTasks.some((task) => task.date === currentDate && !getChineseItemById(task.itemId))
+      const currentHasMissingMatchTask = current.chineseTasks.filter((task) => task.date === currentDate && task.skill === 'imageMatch').length < 2
+      if (currentHasTodayTasks && !currentHasOldTasks && !currentHasMissingItems && !currentHasMissingMatchTask) return current
+      return {
+        ...current,
+        chineseTasks: [
+          ...current.chineseTasks.filter((task) => task.date !== currentDate),
+          ...getChineseDailyTasks(currentDate),
+        ],
+      }
+    })
+  }, [state.chineseTasks, storageReady, currentUser])
 
   useEffect(() => {
     if (!storageReady || !currentUser) return
@@ -216,11 +440,20 @@ function App() {
   const [curriculumSynced, setCurriculumSynced] = useState(false)
   useEffect(() => {
     if (curriculumSynced) return
-    void loadCurriculumFromDb().then((dbItems) => {
+    void loadCurriculumFromDb().then(async (dbItems) => {
       const dbIds = new Set(dbItems.map((item) => item.id))
-      const missing = curriculum.filter((item) => !dbIds.has(item.id))
-      if (missing.length) {
-        void saveCurriculumToDb(missing)
+      const builtInIds = new Set(curriculum.map((item) => item.id))
+      // 删除数据库中已不在内置课程里的 core/extended 条目（防止过时条目残留）
+      const stale = dbItems.filter((item) => (item.source === 'core' || item.source === 'extended') && !builtInIds.has(item.id))
+      if (stale.length) {
+        await deleteCurriculumBySource('core')
+        await deleteCurriculumBySource('extended')
+        await saveCurriculumToDb(curriculum)
+      } else {
+        const missing = curriculum.filter((item) => !dbIds.has(item.id))
+        if (missing.length) {
+          await saveCurriculumToDb(missing)
+        }
       }
       setCurriculumSynced(true)
     })
@@ -236,6 +469,7 @@ function App() {
 
   useEffect(() => () => {
     if (craftTimerRef.current) window.clearTimeout(craftTimerRef.current)
+    if (treatTimerRef.current) window.clearTimeout(treatTimerRef.current)
   }, [])
 
   const stopPracticeAudio = () => {
@@ -244,12 +478,13 @@ function App() {
     setSpeaking(false)
   }
 
-  const speakPracticeText = async (text: string, lang = 'en-US') => {
+  const speakPracticeText = async (text: string, lang = 'en-US', options?: { rate?: number; pitch?: number }) => {
     const runId = speechRunId.current + 1
     speechRunId.current = runId
     setSpeaking(true)
     try {
-      const ok = await speakText(text, lang)
+      const defaultRate = lang.startsWith('zh') ? state.speechSettings.chineseRate : state.speechSettings.englishRate
+      const ok = await speakText(text, lang, { rate: defaultRate, ...options })
       if (!ok) setFeedback('当前浏览器暂时不能朗读，请换 Chrome 或 Edge 试试。')
       return ok
     } finally {
@@ -264,7 +499,9 @@ function App() {
     try {
       for (const part of parts) {
         if (speechRunId.current !== runId) return false
-        const ok = await speakText(part.text, part.lang)
+        const ok = await speakText(part.text, part.lang, {
+          rate: part.lang.startsWith('zh') ? state.speechSettings.chineseRate : state.speechSettings.englishRate,
+        })
         if (!ok) {
           setFeedback('当前浏览器暂时不能朗读，请换 Chrome 或 Edge 试试。')
           return false
@@ -286,6 +523,27 @@ function App() {
     setView(nextView)
   }
 
+  const handlePracticeSubjectChange = (subject: PracticeSubject) => {
+    stopPracticeAudio()
+    setListening(false)
+    setPracticeSubject(subject)
+    if (subject === 'math') {
+      setMathFeedback(null)
+    }
+  }
+
+  const resetChinesePracticeUi = () => {
+    setChineseFeedback(null)
+    setSelectedChineseMatchImageId(null)
+    setChineseMatchPairs({})
+    setListening(false)
+  }
+
+  const resetMathPracticeUi = () => {
+    setMathFeedback(null)
+    setListening(false)
+  }
+
   const handleLogin = async () => {
     const result = await loginOrCreateAccount(loginName, loginPassword)
     setLoginMessage(result.message)
@@ -299,6 +557,8 @@ function App() {
     setPracticeFeedback(null)
     setListeningAttempts({})
     setSpellingInput('')
+    resetChinesePracticeUi()
+    resetMathPracticeUi()
     setFeedback('')
     setView('garden')
   }
@@ -317,6 +577,8 @@ function App() {
     setPracticeFeedback(null)
     setListeningAttempts({})
     setSpellingInput('')
+    resetChinesePracticeUi()
+    resetMathPracticeUi()
   }
 
   const finishCraftAnimation = (animation: CraftAnimation, beforeUnlocked: Set<string>) => {
@@ -340,7 +602,7 @@ function App() {
     window.setTimeout(() => {
       setState((current) => {
         const newCharacters = characters.filter((character) => !beforeUnlocked.has(character.id) && current.unlockedCharacters.includes(character.id))
-        if (newCharacters[0]) showPrizePopup(undefined, `新伙伴：${newCharacters[0].name}`, '伙伴解锁！')
+        if (newCharacters[0]) showPrizePopup(undefined, `新伙伴：${newCharacters[0].name}`, '伙伴解锁！', newCharacters[0].imageSrc)
         return current
       })
     }, 650)
@@ -355,13 +617,19 @@ function App() {
     }, 1800)
   }
 
-  const showPrizePopup = (itemKey: InventoryKey | undefined, text: string, title = '获得啦！') => {
+  const showPrizePopup = (itemKey: InventoryKey | undefined, text: string, title = '获得啦！', partnerImageSrc?: string, isStars = false) => {
     const id = makeResultId()
-    setPrizeBurst({ id, itemKey, text, title })
+    setPrizeBurst({ id, itemKey, text, title, partnerImageSrc, isStars })
     window.setTimeout(() => {
       setPrizeBurst((active) => (active?.id === id ? null : active))
-    }, 1900)
+    }, 3000)
   }
+
+  const showPartnerPopup = (text: string, power: number, partnerImageSrc?: string, title = '伙伴出现啦！') => {
+    setPrizeBurst({ id: makeResultId(), text, title, power, manual: true, partnerImageSrc })
+  }
+
+  const closePrizePopup = () => setPrizeBurst(null)
 
   const completeTask = (task: MissionTask, stars: number, score: number, heardText?: string) => {
     const item = getItemById(task.itemId, activeCurriculum)
@@ -419,7 +687,12 @@ function App() {
           )
           : [...current.missions, nextMission],
         results: [...current.results, result],
-        mastery: updateMastery(current.mastery, result),
+        mastery: updateMasteryPoints(
+          updateMastery(current.mastery, result),
+          item.id,
+          score,
+          result.createdAt,
+        ),
         totalStars: current.totalStars + deltaStars,
         starBank: current.starBank + deltaStars,
         streak: shouldCountDay ? current.streak + 1 : current.streak,
@@ -445,43 +718,56 @@ function App() {
     }
   }
 
-  const handleFreePractice = async (itemId: string) => {
+  const completeFreePractice = (item: LearningItem, score: Awaited<ReturnType<typeof startHoldToScore>['promise']>) => {
+    speakPraiseForStars(score.stars)
+    const result: PracticeResult = {
+      id: makeResultId(),
+      itemId: item.id,
+      skill: 'speak',
+      source: 'free',
+      target: item.text,
+      heardText: score.transcript,
+      stars: score.stars,
+      score: score.score,
+      createdAt: new Date().toISOString(),
+    }
+    setState((current) => ({
+      ...current,
+      results: [...current.results, result],
+      mastery: updateMasteryPoints(
+        updateMastery(current.mastery, result),
+        item.id,
+        score.score,
+        result.createdAt,
+      ),
+    }))
+    setFeedback(`自由练习完成：${score.message} 我听到：${score.transcript || '—'}。不增加星星。`)
+  }
+
+  const startHoldFreePractice = (itemId: string) => {
     const item = getItemById(itemId, activeCurriculum)
-    if (!item) return
+    if (!item || listening || speaking || holdToSpeakRef.current) return
 
     stopPracticeAudio()
     setListening(true)
-    setFeedback('自由练习不加星星，只提升熟练度。请说英文...')
-    try {
-      const score = await listenAndScore(item.text)
-      speakPraiseForStars(score.stars)
-      const result: PracticeResult = {
-        id: makeResultId(),
-        itemId: item.id,
-        skill: 'speak',
-        source: 'free',
-        target: item.text,
-        heardText: score.transcript,
-        stars: score.stars,
-        score: score.score,
-        createdAt: new Date().toISOString(),
-      }
-      setState((current) => ({
-        ...current,
-        results: [...current.results, result],
-        mastery: updateMastery(current.mastery, result),
-      }))
-      setFeedback(`自由练习完成：${score.message} 我听到：${score.transcript || '—'}。不增加星星。`)
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : '语音识别失败，请再试一次。')
-    } finally {
-      setListening(false)
-    }
+    setFeedback('按住不放说英文；说完松开。自由练习不加星星，只提升熟练度。')
+    const session = startHoldToScore(item.text, 'en-US', 'latin')
+    holdToSpeakRef.current = session
+    session.promise
+      .then((score) => completeFreePractice(item, score))
+      .catch((error) => setFeedback(error instanceof Error ? error.message : '语音识别失败，请再试一次。'))
+      .finally(() => {
+        holdToSpeakRef.current = null
+        setListening(false)
+      })
   }
 
   const handleLottery = () => {
     const mission = state.missions.find((item) => item.date === todayMission.date) ?? todayMission
-    const lotteryStats = getDailyLotteryStats(mission)
+    const lotteryChineseStars = state.chineseTasks
+      .filter((task) => task.date === mission.date)
+      .reduce((sum, task) => sum + task.stars, 0)
+    const lotteryStats = getDailyLotteryStats(mission, lotteryChineseStars)
     if (lotteryStats.availableDraws <= 0) {
       setFeedback('当天获得 10 个星星可以抽奖 1 次，继续练习攒星星吧。')
       return
@@ -501,7 +787,7 @@ function App() {
       if (prize && next !== state) {
         const prizeKey = prize.key ?? 'star'
         setSlotResult([prizeKey, prizeKey, prizeKey])
-        showPrizePopup(prize.key, `${prize.label} ×${prize.amount}`, prize.guaranteed ? '牛奶保底到啦！' : '抽到啦！')
+        showPrizePopup(prize.key, `${prize.label} ×${prize.amount}`, prize.guaranteed ? '牛奶保底到啦！' : '抽到啦！', undefined, Boolean(prize.stars))
         if (prize.stars) celebrateStars(prize.stars, '每日抽奖')
         void logEvent({
           type: 'lottery',
@@ -512,7 +798,7 @@ function App() {
           detail: prize.guaranteed ? '10抽保底' : '抽奖',
         })
         const nextMission = next.missions.find((item) => item.date === mission.date) ?? mission
-        const nextLotteryStats = getDailyLotteryStats(nextMission)
+        const nextLotteryStats = getDailyLotteryStats(nextMission, lotteryChineseStars)
         const guaranteedHint = prize.guaranteed ? ' 已触发 10 抽牛奶保底。' : ''
         setFeedback(nextLotteryStats.remainingDraws > 0 ? `还可以再抽 ${nextLotteryStats.remainingDraws} 次。${guaranteedHint}` : `今天可用抽奖次数已用完。${guaranteedHint}`)
       }
@@ -557,40 +843,47 @@ function App() {
     setFeedback(`选对啦！${attemptsUsed === 1 ? '一次选对，获得 3 颗星！' : `第 ${attemptsUsed} 次选对，获得 ${stars} 颗星。`}`)
   }
 
-  const handleSpeakPractice = async (task: MissionTask) => {
+  const completeSpeakPractice = (task: MissionTask, item: LearningItem, score: Awaited<ReturnType<typeof startHoldToScore>['promise']>) => {
+    completeTask(task, score.stars, score.score, score.transcript)
+    setPracticeStep('result')
+    setPracticeFeedback({
+      id: makeResultId(),
+      stars: score.stars,
+      score: score.score,
+      transcript: score.transcript,
+      message: score.message,
+    })
+    if (score.stars >= 3) {
+      setFeedback(item.type === 'phrase' ? `三颗星！再听一遍短句：${item.text}` : `三颗星！现在听一个完整句子：${item.prompt}`)
+      window.setTimeout(() => {
+        void (item.type === 'phrase' ? speakPracticeItem(item) : speakPracticeText(item.prompt))
+      }, 450)
+    } else {
+      setFeedback(`${score.message} 我听到：${score.transcript || '—'}，得分 ${score.score}`)
+    }
+  }
+
+  const startHoldSpeakPractice = (task: MissionTask) => {
     const item = getItemById(task.itemId, activeCurriculum)
-    if (!item) return
+    if (!item || listening || speaking || holdToSpeakRef.current) return
 
     setListening(true)
     setPracticeStep('listening')
     setPracticeFeedback(null)
     stopSpeaking()
-    setFeedback('请对着麦克风说英文...')
-    try {
-      const score = await listenAndScore(item.text)
-      completeTask(task, score.stars, score.score, score.transcript)
-      setPracticeStep('result')
-      setPracticeFeedback({
-        id: makeResultId(),
-        stars: score.stars,
-        score: score.score,
-        transcript: score.transcript,
-        message: score.message,
+    setFeedback('按住不放说英文；说完松开。')
+    const session = startHoldToScore(item.text, 'en-US', 'latin')
+    holdToSpeakRef.current = session
+    session.promise
+      .then((score) => completeSpeakPractice(task, item, score))
+      .catch((error) => {
+        setPracticeStep('ready')
+        setFeedback(error instanceof Error ? error.message : '语音识别失败，请再试一次。')
       })
-      if (score.stars >= 3) {
-        setFeedback(item.type === 'phrase' ? `三颗星！再听一遍短句：${item.text}` : `三颗星！现在听一个完整句子：${item.prompt}`)
-        window.setTimeout(() => {
-          void (item.type === 'phrase' ? speakPracticeItem(item) : speakPracticeText(item.prompt))
-        }, 450)
-      } else {
-        setFeedback(`${score.message} 我听到：${score.transcript || '—'}，得分 ${score.score}`)
-      }
-    } catch (error) {
-      setPracticeStep('ready')
-      setFeedback(error instanceof Error ? error.message : '语音识别失败，请再试一次。')
-    } finally {
-      setListening(false)
-    }
+      .finally(() => {
+        holdToSpeakRef.current = null
+        setListening(false)
+      })
   }
 
   const handleSpellPractice = (task: MissionTask) => {
@@ -623,6 +916,293 @@ function App() {
     setFeedback(isExact ? '拼写正确，知道这个单词由哪些字母组成啦！' : `接近啦，获得 ${stars} 颗星。正确拼写是：${item.text}`)
   }
 
+  const selectChineseTask = (taskId: string) => {
+    setSelectedChineseTaskId(taskId)
+    resetChinesePracticeUi()
+    setFeedback('')
+  }
+
+  const completeChineseSpeechTask = (task: ChinesePracticeTask, stars: number, score: number, transcript: string, message: string) => {
+    const item = getChineseItemById(task.itemId)
+    if (!item) return
+
+    const finalStars = task.skill === 'hanziSpeak' ? (stars >= 3 ? 1 : 0) : stars
+    const alreadyCompletedToday = task.completed
+    const finalMessage = task.skill === 'hanziSpeak'
+      ? finalStars > 0
+        ? '好棒呀！'
+        : '再想想呀。'
+      : message
+
+    if (finalStars === 0) {
+      setChineseFeedback({
+        id: makeResultId(),
+        stars: 0,
+        score,
+        message: task.skill === 'hanziSpeak' ? finalMessage : `${message} 如果是拼音题，请连续读两到三遍，声音稍微拉长一点。`,
+        input: '—',
+        answer: item.pinyin,
+      })
+      void speakText('再想想呀', 'zh-CN')
+      setFeedback(task.skill === 'hanziSpeak' ? '这次还没认对，没有获得星星，再试一次。' : '这次没有听清楚，题目还没有完成。拼音题请连续读两到三遍。')
+      return
+    }
+
+    const previousStars = task.completed ? task.stars : 0
+    const earnedStars = alreadyCompletedToday ? 0 : Math.max(finalStars - previousStars, 0)
+    const nextAttempts = task.attempts + 1
+    const createdAt = new Date().toISOString()
+    setState((current) => ({
+      ...current,
+      chineseTasks: current.chineseTasks.map((currentTask) =>
+        currentTask.id === task.id
+          ? { ...currentTask, completed: true, stars: Math.max(currentTask.stars, finalStars), attempts: nextAttempts }
+          : currentTask,
+      ),
+      chineseResults: [
+        ...current.chineseResults,
+        {
+          id: makeResultId(),
+          itemId: item.id,
+          skill: task.skill,
+          target: task.skill === 'hanziSpeak' ? item.hanzi : item.audioText ?? item.pinyin,
+          input: transcript,
+          stars: finalStars,
+          score,
+          createdAt,
+        },
+      ],
+      totalStars: current.totalStars + earnedStars,
+      starBank: current.starBank + earnedStars,
+    }))
+    if (earnedStars > 0) {
+      celebrateStars(earnedStars, `${item.hanzi} 中文朗读`, false)
+      void logEvent({
+        type: 'chinese_stars',
+        refId: task.id,
+        deltaStars: earnedStars,
+        detail: `中文/${task.skill}/${item.hanzi} ★${finalStars}`,
+      })
+    } else {
+      void speakText('好棒呀', 'zh-CN')
+    }
+    setChineseFeedback({
+      id: makeResultId(),
+      stars: finalStars,
+      score,
+      message: earnedStars > 0 ? finalMessage : '好棒呀！这题今天已经完成了，没有新增星星。',
+      input: transcript,
+      answer: item.pinyin,
+    })
+    setFeedback(finalStars === 0 ? '这次还没答对，没有获得星星。' : earnedStars > 0 ? `中文练习获得 ${earnedStars} 颗星！` : '这题今天已经完成啦，不重复加星。')
+  }
+
+  const handleListenChineseTask = async (task: ChinesePracticeTask) => {
+    const item = getChineseItemById(task.itemId)
+    if (!item) return
+    setChineseFeedback(null)
+    const text = getChineseListenText(item, task.skill)
+    const lang = 'zh-CN'
+    setFeedback(task.skill === 'hanziSpeak' ? `认真看字，听一遍：${item.hanzi}。` : `听拼音的读法：${formatPinyinSyllables(item.pinyin)}。`)
+    const ok = await speakPracticeText(text, lang, task.skill === 'pinyinSpeak' ? { rate: state.speechSettings.pinyinRate, pitch: 1.18 } : undefined)
+    if (ok) setFeedback('听完啦，现在可以点击“我来说”。')
+  }
+
+  const startHoldChineseTask = (task: ChinesePracticeTask) => {
+    const item = getChineseItemById(task.itemId)
+    if (!item || listening || speaking || holdToSpeakRef.current) return
+
+    setListening(true)
+    setChineseFeedback(null)
+    stopSpeaking()
+    const target = getChineseAudioText(item, task.skill)
+    const mode = task.skill === 'pinyinSpeak' ? 'pinyin' : 'hanzi'
+    setFeedback(task.skill === 'hanziSpeak' ? '按住不放，看着汉字说出来；说完松开。' : '按住不放，把拼音读法说出来；说完松开。')
+    const session = startHoldToScore(target, 'zh-CN', mode)
+    holdToSpeakRef.current = session
+    session.promise
+      .then((score) => completeChineseSpeechTask(task, score.stars, score.score, score.transcript, score.message))
+      .catch((error) => setFeedback(error instanceof Error ? error.message : '语音识别失败，请再试一次。'))
+      .finally(() => {
+        holdToSpeakRef.current = null
+        setListening(false)
+      })
+  }
+
+  const stopHoldChineseTask = () => {
+    holdToSpeakRef.current?.stop()
+  }
+
+  const selectChineseMatchImage = (item: ChineseLearningItem) => {
+    setSelectedChineseMatchImageId((current) => current === item.id ? null : item.id)
+    setChineseMatchPairs((current) => {
+      if (!current[item.id]) return current
+      const next = { ...current }
+      delete next[item.id]
+      return next
+    })
+    setChineseFeedback(null)
+    void speakPracticeText(item.hanzi, 'zh-CN')
+  }
+
+  const selectChineseMatchText = (itemId: string) => {
+    if (!selectedChineseMatchImageId) return
+    setChineseFeedback(null)
+    setChineseMatchPairs((current) => {
+      const next = Object.fromEntries(Object.entries(current).filter(([, textId]) => textId !== itemId)) as Record<string, string>
+      next[selectedChineseMatchImageId] = itemId
+      return next
+    })
+    setSelectedChineseMatchImageId(null)
+  }
+
+  const handleChineseMatchSubmit = (task: ChinesePracticeTask, matchItems: ChineseLearningItem[]) => {
+    const target = getChineseItemById(task.itemId)
+    if (!target || matchItems.length !== 5) return
+
+    const correctCount = matchItems.filter((item) => chineseMatchPairs[item.id] === item.id).length
+    const score = Math.round((correctCount / matchItems.length) * 100)
+    const stars = correctCount === matchItems.length ? 3 : correctCount >= 3 ? 2 : correctCount >= 1 ? 1 : 0
+    const answer = matchItems.map((item) => `${item.emoji}${item.hanzi}`).join('、')
+    const input = matchItems.map((item) => {
+      const selected = matchItems.find((textItem) => textItem.id === chineseMatchPairs[item.id])
+      return `${item.emoji}→${selected?.hanzi ?? '未连'}`
+    }).join('，')
+
+    if (stars === 0) {
+      setChineseFeedback({
+        id: makeResultId(),
+        stars,
+        score,
+        message: '再想想呀。',
+        input,
+        answer,
+      })
+      void speakText('再想想呀', 'zh-CN')
+      setFeedback('这题还没有完成，重新连一连。')
+      return
+    }
+
+    const alreadyCompletedToday = task.completed
+    const previousStars = task.completed ? task.stars : 0
+    const earnedStars = alreadyCompletedToday ? 0 : Math.max(stars - previousStars, 0)
+    const nextAttempts = task.attempts + 1
+    const createdAt = new Date().toISOString()
+
+    setState((current) => ({
+      ...current,
+      chineseTasks: current.chineseTasks.map((currentTask) =>
+        currentTask.id === task.id
+          ? { ...currentTask, completed: true, stars: Math.max(currentTask.stars, stars), attempts: nextAttempts }
+          : currentTask,
+      ),
+      chineseResults: [
+        ...current.chineseResults,
+        {
+          id: makeResultId(),
+          itemId: target.id,
+          skill: task.skill,
+          target: answer,
+          input,
+          stars,
+          score,
+          createdAt,
+        },
+      ],
+      totalStars: current.totalStars + earnedStars,
+      starBank: current.starBank + earnedStars,
+    }))
+
+    if (earnedStars > 0) {
+      celebrateStars(earnedStars, '中文图文连线', false)
+      void logEvent({
+        type: 'chinese_stars',
+        refId: task.id,
+        deltaStars: earnedStars,
+        detail: `中文/${task.skill}/${target.hanzi} ★${stars}`,
+      })
+    } else {
+      void speakText('好棒呀', 'zh-CN')
+    }
+    setChineseFeedback({
+      id: makeResultId(),
+      stars,
+      score,
+      message: earnedStars > 0 ? '好棒呀！' : '好棒呀！这题今天已经完成了，没有新增星星。',
+      input,
+      answer,
+    })
+    setFeedback(earnedStars > 0 ? `中文连线获得 ${earnedStars} 颗星！` : '这题已经完成啦，不重复加星。')
+  }
+
+  const moveToNextChineseTask = () => {
+    const todayChineseTasks = state.chineseTasks.filter((task) => task.date === todayKey())
+    const currentIndex = todayChineseTasks.findIndex((task) => task.id === selectedChineseTaskId)
+    const nextTask = todayChineseTasks.find((task) => !task.completed && task.id !== selectedChineseTaskId)
+      ?? todayChineseTasks[(Math.max(currentIndex, 0) + 1) % Math.max(todayChineseTasks.length, 1)]
+    if (nextTask) selectChineseTask(nextTask.id)
+  }
+
+  const selectMathQuestion = (questionId: string) => {
+    setSelectedMathQuestionId(questionId)
+    resetMathPracticeUi()
+    setFeedback('')
+  }
+
+  const handleMathChoice = (question: MathQuestion, choice: string) => {
+    const isCorrect = choice === question.answer
+    const alreadyCompletedToday = mathCompletedIds.includes(question.id)
+    const stars = isCorrect ? 1 : 0
+    const score = isCorrect ? 100 : 0
+    const previousStars = mathStars[question.id] ?? 0
+    const earnedStars = alreadyCompletedToday ? 0 : Math.max(stars - previousStars, 0)
+
+    setMathCompletedIds((current) => current.includes(question.id) ? current : [...current, question.id])
+    setMathStars((current) => ({
+      ...current,
+      [question.id]: Math.max(current[question.id] ?? 0, stars),
+    }))
+    setMathFeedback({
+      id: makeResultId(),
+      stars,
+      score,
+      message: isCorrect ? '好棒呀！' : '再想想呀。',
+      selectedChoice: choice,
+      answer: question.answer,
+    })
+
+    setState((current) => ({
+      ...current,
+      totalStars: current.totalStars + earnedStars,
+      starBank: current.starBank + earnedStars,
+    }))
+
+    if (earnedStars > 0) {
+      celebrateStars(earnedStars, `数学 ${mathTopicLabels[question.topic]}`, false)
+    }
+
+    void speakText(isCorrect ? '好棒呀' : '再想想呀', 'zh-CN')
+
+    setFeedback(
+      isCorrect
+        ? (earnedStars > 0 ? `回答正确，获得 ${earnedStars} 颗星。` : '回答正确，但这题今天已经做过了，没有新增星星。')
+        : '答错了，没有获得星星，再想想呀。',
+    )
+  }
+
+  const moveToNextMathQuestion = () => {
+    const questions = todayMathQuestions
+    const currentIndex = questions.findIndex((question) => question.id === selectedMathQuestionId)
+    const nextQuestion = questions.find((question) => !mathCompletedIds.includes(question.id) && question.id !== selectedMathQuestionId)
+      ?? questions[(Math.max(currentIndex, 0) + 1) % Math.max(questions.length, 1)]
+    if (nextQuestion) selectMathQuestion(nextQuestion.id)
+  }
+
+  const handleSpeakMathQuestion = async (question: MathQuestion) => {
+    const ok = await speakPracticeText(getMathPromptForSpeech(question), 'zh-CN')
+    if (ok) setFeedback('题目读完啦，想一想再选答案。')
+  }
+
   const runTask = (task: MissionTask) => {
     setActiveTaskId(task.id)
     if (practiceStep === 'ready') return
@@ -631,7 +1211,7 @@ function App() {
       handleSpellPractice(task)
       return
     }
-    void handleSpeakPractice(task)
+    startHoldSpeakPractice(task)
   }
 
   const selectTask = (taskId: string) => {
@@ -713,6 +1293,142 @@ function App() {
     }, 10000)
   }
 
+  const getOfferingPoints = (offerings: TreatOffering) => Object.entries(offerings).reduce((sum, [key, amount]) => {
+    const recipe = recipes.find((item) => item.output === key)
+    return sum + (recipe?.treatPoints ?? 0) * (amount ?? 0)
+  }, 0)
+
+  const getOfferingPowerScore = (offerings: TreatOffering) =>
+    (offerings.strawberryBoba ?? 0) + (offerings.iceStrawberryBoba ?? 0) + (offerings.eggTart ?? 0) + (offerings.strawberryCake ?? 0)
+
+  const getPartnerPower = (character: (typeof characters)[number], offerings: TreatOffering = {}) => {
+    if (character.basePower <= 0) return 0
+    const bonus = Math.max(getOfferingPowerScore(offerings) - character.points, 0)
+    return Math.min(character.basePower + bonus, character.maxPower)
+  }
+
+  const getCurrentPartnerPower = (character: (typeof characters)[number]) =>
+    state.partnerPowers[character.id] ?? character.basePower
+
+  const getRequiredOfferingPoints = (characterPoints: number) =>
+    characterPoints
+
+  const getNextLockedPartner = () => characters.find((character) => !state.unlockedCharacters.includes(character.id))
+
+  const getAutoOfferings = (neededPoints: number): TreatOffering | null => {
+    if (neededPoints <= 0) return {}
+    const available = treatItemKeys.reduce((sum, key) => sum + (state.inventory[key] ?? 0), 0)
+    if (available < neededPoints) return null
+    if (available !== neededPoints) return null
+
+    return treatItemKeys.reduce<TreatOffering>((next, key) => {
+      const amount = state.inventory[key] ?? 0
+      return amount > 0 ? { ...next, [key]: amount } : next
+    }, {})
+  }
+
+  const openTreatConfirm = (characterId: string, offerings: TreatOffering) => {
+    setPendingPartnerId(characterId)
+    setPendingOfferings(offerings)
+  }
+
+  const handleInvitePartner = (characterId: string) => {
+    if (treatAnimation) {
+      setFeedback('招待桌正在准备新伙伴，等这次完成后再邀请。')
+      return
+    }
+    const character = characters.find((item) => item.id === characterId)
+    if (!character || state.unlockedCharacters.includes(characterId)) return
+
+    const neededPoints = getRequiredOfferingPoints(character.points)
+    const available = treatItemKeys.reduce((sum, key) => sum + (state.inventory[key] ?? 0), 0)
+    if (available < neededPoints) {
+      setFeedback(`招待材料还差 ${neededPoints - available} 个，凑齐 ${character.points} 个招待材料后才能邀请 ${character.name}。`)
+      return
+    }
+
+    const autoOfferings = getAutoOfferings(neededPoints)
+    if (autoOfferings) {
+      openTreatConfirm(characterId, autoOfferings)
+      return
+    }
+
+    setPendingPartnerId(characterId)
+    setPendingOfferings({})
+  }
+
+  const updatePendingOffering = (key: InventoryKey, amount: number) => {
+    setPendingOfferings((current) => {
+      const safeAmount = Math.min(Math.max(amount, 0), state.inventory[key] ?? 0)
+      const next = { ...current }
+      if (safeAmount > 0) next[key] = safeAmount
+      else delete next[key]
+      return next
+    })
+  }
+
+  const closeTreatConfirm = () => {
+    setPendingPartnerId(null)
+    setPendingOfferings({})
+  }
+
+  const finishTreatAnimation = (animation: TreatAnimation) => {
+    const wasFirstPartner = !hasSummonedPartner(state)
+    let inviteOk = false
+    setState((current) => {
+      const next = invitePartner(current, animation.characterId, animation.offerings, animation.characterPower)
+      inviteOk = next.unlockedCharacters.includes(animation.characterId) && !current.unlockedCharacters.includes(animation.characterId)
+      return next
+    })
+    setTreatAnimation((current) => (current?.id === animation.id ? null : current))
+    if (inviteOk) {
+      showPartnerPopup(`新伙伴：${animation.characterName}`, animation.characterPower, animation.characterImageSrc)
+      if (wasFirstPartner) {
+        window.setTimeout(() => {
+          setFeedback('卡片功能已解锁！去仓库看看吧。')
+          window.setTimeout(() => setFeedback(''), 10000)
+        }, 3200)
+      }
+      void logEvent({
+        type: 'partner_invite',
+        refId: animation.characterId,
+        itemAmount: getOfferingPoints(animation.offerings),
+        detail: `招待 ${animation.characterName}，武力值 ${animation.characterPower}`,
+      })
+    } else {
+      setFeedback(`招待失败，${animation.characterName} 没有被吸引过来。请检查招待材料是否足够。`)
+    }
+  }
+
+  const confirmInvitePartner = () => {
+    const character = characters.find((item) => item.id === pendingPartnerId)
+    if (!character) return
+    const offeringPoints = getOfferingPoints(pendingOfferings)
+    const neededPoints = getRequiredOfferingPoints(character.points)
+    if (offeringPoints < neededPoints) {
+      setFeedback(`还需要 ${neededPoints - offeringPoints} 个招待材料。`)
+      return
+    }
+
+    const animation = {
+      id: makeResultId(),
+      characterId: character.id,
+      characterName: character.name,
+      characterClassName: character.className,
+      characterImageSrc: character.imageSrc,
+      characterPower: getPartnerPower(character, pendingOfferings),
+      offeringKeys: expandRecipeInputs(pendingOfferings),
+      offerings: pendingOfferings,
+    }
+    closeTreatConfirm()
+    setTreatAnimation(animation)
+    setFeedback(`${character.name} 正在被香香的点心吸引过来，请看招待桌动画。`)
+    treatTimerRef.current = window.setTimeout(() => {
+      treatTimerRef.current = null
+      finishTreatAnimation(animation)
+    }, 10000)
+  }
+
   const handleHarvestPlot = (plot: GardenPlot) => {
     if (!plot.ready) return
     const meta = getPlotMeta(plot)
@@ -736,6 +1452,17 @@ function App() {
       },
     }))
     setFeedback('学习画像已更新，明天的每日任务会按新设置推荐。')
+  }
+
+  const handleSpeechSettingsChange = (updates: Partial<GameState['speechSettings']>) => {
+    setState((current) => ({
+      ...current,
+      speechSettings: {
+        ...current.speechSettings,
+        ...Object.fromEntries(Object.entries(updates).map(([key, value]) => [key, clampSpeechRate(Number(value))])),
+      },
+    }))
+    setFeedback('语速设置已更新。')
   }
 
   const handleCustomCurriculumFile = async (file: File) => {
@@ -772,6 +1499,7 @@ function App() {
 
   const completedCount = todayMission.tasks.filter((task) => task.completed).length
   const progress = Math.round((completedCount / Math.max(todayMission.tasks.length, 1)) * 100)
+  const englishEarnedStars = todayMission.tasks.reduce((sum, task) => sum + task.stars, 0)
   const themes = Array.from(new Set(activeCurriculum.map((item) => item.theme))).sort()
   const normalizedWordSearch = wordSearch.trim().toLowerCase()
   const filteredCurriculum = activeCurriculum.filter((item) => {
@@ -785,11 +1513,43 @@ function App() {
   const selectedWord = filteredCurriculum.find((item) => item.id === selectedWordId) ?? filteredCurriculum[0]
   const listeningChoices = activeTask?.skill === 'listen' ? buildListeningChoices(activeItem, activeCurriculum, todayMission.date) : []
   const activeListeningAttempts = activeTask ? listeningAttempts[activeTask.id] ?? 0 : 0
-  const lotteryStats = getDailyLotteryStats(todayMission)
+  const todayChineseTasks = state.chineseTasks.filter((task) => task.date === todayKey())
+  const chineseTasks = todayChineseTasks.length ? todayChineseTasks : getChineseDailyTasks(todayKey())
+  const chineseCompletedCount = chineseTasks.filter((task) => task.completed).length
+  const chineseEarnedStars = chineseTasks.reduce((sum, task) => sum + task.stars, 0)
+  const chineseMaxStars = chineseTasks.reduce((sum, task) => sum + getChineseTaskMaxStars(task.skill), 0)
+  const chineseProgress = Math.round((chineseCompletedCount / Math.max(chineseTasks.length, 1)) * 100)
+  const activeChineseTask = chineseTasks.find((task) => task.id === selectedChineseTaskId) ?? chineseTasks[0]
+  const activeChineseItem = activeChineseTask ? getChineseItemById(activeChineseTask.itemId) : undefined
+  const activeChineseMatchItems = activeChineseTask?.skill === 'imageMatch' ? buildChineseMatchItems(activeChineseItem, activeChineseTask.date) : []
+  const activeChineseMatchTextItems = [...activeChineseMatchItems]
+    .sort((left, right) => simpleHash(`${activeChineseTask?.date ?? todayKey()}-match-text-${left.id}`) - simpleHash(`${activeChineseTask?.date ?? todayKey()}-match-text-${right.id}`))
+  const activeChineseMatchDoneCount = activeChineseMatchItems.filter((item) => chineseMatchPairs[item.id]).length
+  const todayMathQuestions = buildDailyMathQuestions(todayKey())
+  const activeMathQuestion = todayMathQuestions.find((question) => question.id === selectedMathQuestionId) ?? todayMathQuestions[0]
+  const mathCompletedCount = todayMathQuestions.filter((question) => mathCompletedIds.includes(question.id)).length
+  const mathEarnedStars = todayMathQuestions.reduce((sum, question) => sum + (mathStars[question.id] ?? 0), 0)
+  const mathProgress = Math.round((mathCompletedCount / Math.max(todayMathQuestions.length, 1)) * 100)
+
+  useEffect(() => {
+    if (!todayMathQuestions.length) {
+      setSelectedMathQuestionId(null)
+      return
+    }
+
+    if (!selectedMathQuestionId || !todayMathQuestions.some((question) => question.id === selectedMathQuestionId)) {
+      setSelectedMathQuestionId(todayMathQuestions[0].id)
+    }
+  }, [selectedMathQuestionId, todayMathQuestions])
+
+  const lotteryStats = getDailyLotteryStats(todayMission, chineseEarnedStars)
   const lotteryStarsToNext = lotteryStats.nextTargetStars ? Math.max(lotteryStats.nextTargetStars - lotteryStats.earnedStars, 0) : 0
+  const recentLotteryHistory = [...state.lotteryHistory]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 10)
   const weakWords = activeCurriculum
     .filter((item) => state.mastery[item.id])
-    .sort((a, b) => getMasteryScore(state.mastery[a.id]) - getMasteryScore(state.mastery[b.id]))
+    .sort((a, b) => (state.mastery[a.id]?.masteryPoints ?? 0) - (state.mastery[b.id]?.masteryPoints ?? 0))
     .slice(0, 5)
 
   if (!currentUser) {
@@ -836,7 +1596,157 @@ function App() {
   return (
     <main className="app-shell">
       {starBurst && <StarBurst key={starBurst.id} stars={starBurst.stars} text={starBurst.text} />}
-      {prizeBurst && <PrizeBurst key={prizeBurst.id} itemKey={prizeBurst.itemKey} text={prizeBurst.text} title={prizeBurst.title} />}
+      {prizeBurst && <PrizeBurst key={prizeBurst.id} itemKey={prizeBurst.itemKey} text={prizeBurst.text} title={prizeBurst.title} power={prizeBurst.power} manual={prizeBurst.manual} partnerImageSrc={prizeBurst.partnerImageSrc} isStars={prizeBurst.isStars} onClose={closePrizePopup} />}
+      {adventureBattleOpen && (
+        <AdventureBattle
+          state={state}
+          items={activeCurriculum}
+          selectedPartnerId={battleSelectedPartnerId}
+          selectedCards={battleSelectedCards}
+          onBattleEnd={handleAdventureBattleEnd}
+          onExit={() => setAdventureBattleOpen(false)}
+        />
+      )}
+      {worldEntryPopup && (() => {
+        const worldConfig = getWorldConfig(worldEntryPopup.id)
+        const popupBgSrc = worldConfig?.battleBgSrc ?? worldEntryPopup.imageSrc
+        const boss = worldConfig?.bosses[0]
+        const entryPartners = getAvailablePartners(state)
+        // 展开玩家持有的卡片（按模板聚合，每种模板一张可选）
+        const ownedCardInstances: CardInstance[] = state.cards.filter((c) => c.amount > 0)
+        const maxCards = 3
+
+        const toggleCard = (card: CardInstance) => {
+          setWorldEntrySelectedCards((prev) => {
+            const exists = prev.some((c) => c.templateId === card.templateId)
+            if (exists) return prev.filter((c) => c.templateId !== card.templateId)
+            if (prev.length >= maxCards) return prev
+            return [...prev, { templateId: card.templateId, element: card.element, rarity: card.rarity }]
+          })
+        }
+
+        const maxPartners = 1
+
+        const handleEnterBattle = () => {
+          if (worldEntrySelectedCards.length === 0) return
+          const todayCount = getWorldAdventureCountToday(worldEntryPopup.id)
+          if (todayCount >= maxWorldAdventuresPerDay) {
+            setFeedback(`${worldEntryPopup.name} 今日已探险 ${maxWorldAdventuresPerDay} 次，明天再来吧！`)
+            return
+          }
+
+          setState((prev) => {
+            const record = prev.worldAdventureRuns?.[worldEntryPopup.id]
+            const nextRuns = { ...(prev.worldAdventureRuns ?? {}) }
+            nextRuns[worldEntryPopup.id] = {
+              date: todayKey(),
+              count: record?.date === todayKey() ? record.count + 1 : 1,
+            }
+            return { ...prev, worldAdventureRuns: nextRuns }
+          })
+
+          setWorldEntryExpanding(true)
+          window.setTimeout(() => {
+            setBattleSelectedPartnerId(worldEntryPartnerId)
+            setBattleSelectedCards(worldEntrySelectedCards)
+            setWorldEntryPopup(null)
+            setWorldEntryExpanding(false)
+            setWorldEntrySelectedCards([])
+            setWorldEntryPartnerId(null)
+            setAdventureBattleOpen(true)
+          }, 500)
+        }
+
+        return (
+          <div className={`world-entry-overlay${worldEntryExpanding ? ' expanding' : ''}`} onClick={() => !worldEntryExpanding && setWorldEntryPopup(null)}>
+            <div
+              className={`world-entry-popup${worldEntryExpanding ? ' expanding' : ''}`}
+              style={{ backgroundImage: `url(${popupBgSrc})` }}
+              onClick={(event) => event.stopPropagation()}
+              role="dialog"
+              aria-label={`进入${worldEntryPopup.name}`}
+            >
+              <button type="button" className="world-entry-close" onClick={() => setWorldEntryPopup(null)} aria-label="关闭">✕</button>
+              <div className="world-entry-content">
+                <h2>{worldEntryPopup.name}</h2>
+                <p className="world-entry-desc">{worldEntryPopup.description}</p>
+                {boss && (
+                  <div className="world-entry-boss">
+                    <img src={boss.imageSrc} alt={boss.name} className="world-entry-boss-img" />
+                    <div>
+                      <strong>守护者：{boss.name}</strong>
+                      <p>{boss.description}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* 选择伙伴 */}
+                {entryPartners.length > 0 && (
+                  <div className="world-entry-section">
+                    <h4>选择伙伴（最多 {maxPartners} 个，卡比默认出战）</h4>
+                    <div className="world-entry-partner-row">
+                      {entryPartners.map((partner) => (
+                        <button
+                          key={partner.id}
+                          type="button"
+                          className={`world-entry-partner-btn${worldEntryPartnerId === partner.id ? ' selected' : ''}`}
+                          onClick={() => setWorldEntryPartnerId((prev) => prev === partner.id ? null : partner.id)}
+                        >
+                          <img src={partner.imageSrc} alt={partner.name} />
+                          <span>{partner.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <p className="soft-text">
+                  今日探险次数：{getWorldAdventureCountToday(worldEntryPopup.id)}/{maxWorldAdventuresPerDay}
+                </p>
+
+                {/* 选择卡片 */}
+                <div className="world-entry-section">
+                  <h4>选择出战卡片（最多 {maxCards} 张）</h4>
+                  <div className="world-entry-card-row">
+                    {ownedCardInstances.map((card) => {
+                      const template = getCardTemplate(card.element, card.rarity)
+                      const isSelected = worldEntrySelectedCards.some((c) => c.templateId === card.templateId)
+                      return (
+                        <button
+                          key={card.templateId}
+                          type="button"
+                          className={`world-entry-card-btn${isSelected ? ' selected' : ''}`}
+                          onClick={() => toggleCard(card)}
+                        >
+                          {template && <img src={template.imageSrc} alt={template.name} />}
+                          <span>{getElementEmoji(card.element)} {rarityLabel[card.rarity]}</span>
+                          <small>×{card.amount}</small>
+                        </button>
+                      )
+                    })}
+                    {ownedCardInstances.length === 0 && (
+                      <p className="soft-text">暂无卡片，先去词库练习集卡吧！</p>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="primary-button world-entry-go"
+                  onClick={handleEnterBattle}
+                  disabled={worldEntrySelectedCards.length === 0 || getWorldAdventureCountToday(worldEntryPopup.id) >= maxWorldAdventuresPerDay}
+                >
+                  {worldEntrySelectedCards.length === 0
+                    ? '请至少选择 1 张卡片'
+                    : getWorldAdventureCountToday(worldEntryPopup.id) >= maxWorldAdventuresPerDay
+                      ? `⚔️ 今日已达上限（${maxWorldAdventuresPerDay}/3）`
+                      : `⚔️ 进入探险（${worldEntrySelectedCards.length} 张卡片）`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
       <header className="topbar">
         <div>
           <p className="eyebrow">Berry Boba English Factory</p>
@@ -860,6 +1770,42 @@ function App() {
       </header>
 
       {view === 'practice' && (
+        <section className="card practice-hub-card">
+          <div>
+            <p className="eyebrow">练习中心</p>
+            <h2>选择今天要练习的内容</h2>
+            <p className="soft-text">英语、中文以及以后加入的数学都会放在这里；各科题单分开，星星奖励共享。</p>
+          </div>
+          <div className="practice-subject-tabs" role="tablist" aria-label="练习分类">
+            <button
+              type="button"
+              className={practiceSubject === 'english' ? 'subject-tab active' : 'subject-tab'}
+              onClick={() => handlePracticeSubjectChange('english')}
+            >
+              英语练习
+              <small>{completedCount}/{todayMission.tasks.length} 题 · {englishEarnedStars}/30 星</small>
+            </button>
+            <button
+              type="button"
+              className={practiceSubject === 'chinese' ? 'subject-tab active' : 'subject-tab'}
+              onClick={() => handlePracticeSubjectChange('chinese')}
+            >
+              中文练习
+              <small>{chineseCompletedCount}/{chineseTasks.length} 题 · {chineseEarnedStars}/{chineseMaxStars} 星</small>
+            </button>
+            <button
+              type="button"
+              className={practiceSubject === 'math' ? 'subject-tab active' : 'subject-tab'}
+              onClick={() => handlePracticeSubjectChange('math')}
+            >
+              数学练习
+              <small>{mathCompletedCount}/{todayMathQuestions.length} 题 · {mathEarnedStars} 星</small>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {view === 'practice' && practiceSubject === 'english' && (
         <section className="practice-layout">
           <div className="card practice-card">
             {activeItem && activeTask ? (
@@ -893,17 +1839,18 @@ function App() {
                 <p className="eyebrow">{activeTask.skill === 'listen' ? '听一听，找图案' : activeTask.skill === 'spell' ? '实操拼写 · 认识单词里的每个字母' : '先听英文和中文，再勇敢开口'}</p>
                 {activeTask.skill === 'speak' ? (
                   <>
-                    <h2>{activeItem.text}</h2>
+                    <h2 className="practice-word-title">{activeItem.text}</h2>
                     <p className="meaning">{activeItem.meaning}</p>
                     <p className="soft-text">{activeItem.prompt}</p>
                   </>
                 ) : activeTask.skill === 'spell' ? (
                   <div className="spelling-input-panel">
-                    <h2>{activeItem.text}</h2>
+                    <h2 className="practice-word-title">{activeItem.text}</h2>
                     <p className="meaning">{activeItem.meaning}</p>
-                    <label>
-                      完整输入字母
+                    <label htmlFor="spelling-input">完整输入字母</label>
+                    <div className="spelling-confirm-row">
                       <input
+                        id="spelling-input"
                         autoComplete="off"
                         autoCorrect="off"
                         disabled={speaking || listening || practiceStep === 'ready' || practiceStep === 'result'}
@@ -913,11 +1860,19 @@ function App() {
                         value={spellingInput}
                         onChange={(event) => setSpellingInput(event.target.value)}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' && practiceStep !== 'ready' && practiceStep !== 'result') runTask(activeTask)
+                          if (event.key === 'Enter') event.preventDefault()
                         }}
                         placeholder={`例如：${activeItem.text}`}
                       />
-                    </label>
+                      <button
+                        type="button"
+                        className="primary-button spelling-confirm-button"
+                        disabled={speaking || listening || practiceStep === 'ready' || practiceStep === 'result'}
+                        onClick={() => handleSpellPractice(activeTask)}
+                      >
+                        确认
+                      </button>
+                    </div>
                     <small>可以看着单词慢慢打，重点是记住顺序：{activeItem.text.split('').join(' · ')}</small>
                   </div>
                 ) : (
@@ -951,14 +1906,21 @@ function App() {
                   <button
                     type="button"
                     className="primary-button"
-                    disabled={listening || speaking || practiceStep === 'ready'}
-                    onClick={() => runTask(activeTask)}
+                    disabled={activeTask.skill === 'speak' ? speaking || practiceStep === 'ready' : listening || speaking || practiceStep === 'ready' || activeTask.skill === 'spell'}
+                    onClick={() => activeTask.skill !== 'speak' && runTask(activeTask)}
+                    onPointerDown={(event) => {
+                      if (activeTask.skill !== 'speak') return
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                      startHoldSpeakPractice(activeTask)
+                    }}
+                    onPointerUp={stopHoldChineseTask}
+                    onPointerCancel={stopHoldChineseTask}
                   >
                     {activeTask.skill === 'listen'
                       ? practiceStep === 'result' ? '已完成' : practiceStep === 'ready' ? '先听英文' : '请选择图案'
                       : activeTask.skill === 'spell'
-                        ? practiceStep === 'result' ? '已完成' : practiceStep === 'ready' ? '先听再打' : '⌨️ 检查字母'
-                      : listening ? '正在听你说...' : speaking ? '听完再说' : practiceStep === 'ready' ? '先听再说' : '🎤 我来说英文'}
+                        ? practiceStep === 'result' ? '已完成' : practiceStep === 'ready' ? '先听再打' : '请点输入框后的确认'
+                      : listening ? '松开就检查...' : speaking ? '听完再说' : practiceStep === 'ready' ? '先听再说' : '🎤 按住说英文'}
                   </button>
                   <button type="button" className="ghost-button" disabled={listening || speaking} onClick={moveToNextTask}>
                     换一题
@@ -1038,6 +2000,285 @@ function App() {
         </section>
       )}
 
+      {view === 'practice' && practiceSubject === 'chinese' && (
+        <section className="practice-layout chinese-layout">
+          <div className="card practice-card chinese-practice-card">
+            {activeChineseTask && activeChineseItem ? (
+              <>
+                <div className="practice-topline">
+                  <span>第 {chineseTasks.findIndex((task) => task.id === activeChineseTask.id) + 1}/{chineseTasks.length} 题</span>
+                  <strong>{chineseCompletedCount}/{chineseTasks.length} 已完成</strong>
+                </div>
+                <progress className="progress-wrap practice-progress" max="100" value={chineseProgress} aria-label={`中文练习进度 ${chineseProgress}%`} />
+                <div className="practice-steps" aria-label="中文练习步骤">
+                  <span className="active">1 {activeChineseTask.skill === 'imageMatch' ? '看图' : '看题'}</span>
+                  <span className="active">2 {activeChineseTask.skill === 'imageMatch' ? '连线' : '开口说'}</span>
+                  <span className={chineseFeedback ? 'active' : ''}>3 检查</span>
+                  <span className={chineseFeedback ? 'active' : ''}>4 奖励</span>
+                </div>
+                {activeChineseTask.skill === 'imageMatch' ? (
+                  <div className="chinese-match-panel" aria-label="图片和文字连线">
+                    <div>
+                      <p className="eyebrow">图文连线</p>
+                      <h2>把 5 张图片连到正确汉字</h2>
+                      <p className="soft-text">先点左边图片，再点右边汉字。完成 5 条连线后检查。</p>
+                    </div>
+                    <div className="chinese-match-board">
+                      <div className="chinese-match-column" aria-label="图片">
+                        {activeChineseMatchItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`chinese-match-card picture color-${getChineseMatchColorKey(activeChineseMatchItems, item.id)}${selectedChineseMatchImageId === item.id ? ' selected' : ''}${chineseMatchPairs[item.id] ? ' paired' : ''}`}
+                            disabled={speaking || listening || Boolean(chineseFeedback && chineseFeedback.stars > 0)}
+                            onClick={() => selectChineseMatchImage(item)}
+                          >
+                            <WordPicture emoji={item.emoji} theme={item.theme} label={item.hanzi} small />
+                            <small>{chineseMatchPairs[item.id] ? `已连到：${activeChineseMatchItems.find((textItem) => textItem.id === chineseMatchPairs[item.id])?.hanzi ?? ''}` : '点我开始连线'}</small>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="chinese-match-lines" aria-hidden="true">
+                        {activeChineseMatchItems.map((item) => (
+                          <span key={item.id} className={chineseMatchPairs[item.id] ? 'connected' : ''}>➜</span>
+                        ))}
+                      </div>
+                      <div className="chinese-match-column" aria-label="汉字">
+                        {activeChineseMatchTextItems.map((item) => {
+                          const pairedImageId = Object.entries(chineseMatchPairs).find(([, textId]) => textId === item.id)?.[0]
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`chinese-match-card text${pairedImageId ? ` color-${getChineseMatchColorKey(activeChineseMatchItems, pairedImageId)} paired` : ''}`}
+                              disabled={speaking || listening || !selectedChineseMatchImageId || Boolean(chineseFeedback && chineseFeedback.stars > 0)}
+                              onClick={() => selectChineseMatchText(item.id)}
+                            >
+                              <strong>{item.hanzi}</strong>
+                              <small>{formatPinyinSyllables(item.pinyin)}</small>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                    <div className="practice-actions">
+                      <button type="button" className="primary-button" disabled={activeChineseMatchDoneCount < 5 || speaking || listening || Boolean(chineseFeedback && chineseFeedback.stars > 0)} onClick={() => handleChineseMatchSubmit(activeChineseTask, activeChineseMatchItems)}>
+                        检查连线（{activeChineseMatchDoneCount}/5）
+                      </button>
+                      <button type="button" className="ghost-button" disabled={speaking || listening} onClick={resetChinesePracticeUi}>重新连</button>
+                      <button type="button" className="ghost-button" disabled={speaking || listening} onClick={moveToNextChineseTask}>换一题</button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="chinese-word-stage">
+                      <WordPicture emoji={activeChineseItem.emoji} theme={activeChineseItem.theme} label={activeChineseItem.hanzi} animated />
+                      <div>
+                        <p className="eyebrow">{chineseThemeLabels[activeChineseItem.theme] ?? activeChineseItem.theme}</p>
+                        {activeChineseTask.skill === 'hanziSpeak' ? (
+                          <>
+                            <p className="pinyin-above">{formatPinyinSyllables(activeChineseItem.pinyin)}</p>
+                            <h2 className="hanzi-display">{activeChineseItem.hanzi}</h2>
+                          </>
+                        ) : (
+                          <h2 className="hanzi-display">{formatPinyinSyllables(activeChineseItem.pinyin)}</h2>
+                        )}
+                        <p className="meaning">{activeChineseItem.meaning}</p>
+                        <p className="soft-text">{activeChineseItem.prompt}</p>
+                      </div>
+                    </div>
+
+                    <div className="practice-actions">
+                      {(activeChineseTask.skill !== 'hanziSpeak' || Boolean(chineseFeedback && chineseFeedback.stars === 0)) && (
+                        <button type="button" className="ghost-button" disabled={speaking || listening} onClick={() => void handleListenChineseTask(activeChineseTask)}>
+                          {speaking ? '正在朗读...' : activeChineseTask.skill === 'hanziSpeak' ? '🔊 听这个字词' : '🔊 听拼音读法'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={speaking}
+                        onPointerDown={(event) => {
+                          event.currentTarget.setPointerCapture(event.pointerId)
+                          startHoldChineseTask(activeChineseTask)
+                        }}
+                        onPointerUp={stopHoldChineseTask}
+                        onPointerCancel={stopHoldChineseTask}
+                      >
+                        {listening ? '松开就检查...' : activeChineseTask.skill === 'hanziSpeak' ? '🎤 按住说中文' : '🎤 按住说拼音'}
+                      </button>
+                      <button type="button" className="ghost-button" disabled={speaking || listening} onClick={moveToNextChineseTask}>换一题</button>
+                    </div>
+                  </>
+                )}
+
+                {chineseFeedback && (
+                  <div className="practice-result chinese-result" aria-live="polite">
+                    <div className="result-stars">
+                      {Array.from({ length: 3 }).map((_, index) => (
+                        <UiIcon key={index} iconKey="star" label="星星" className={index < chineseFeedback.stars ? 'result-star earned' : 'result-star'} />
+                      ))}
+                    </div>
+                    <strong>{chineseFeedback.score} 分</strong>
+                    <p>{chineseFeedback.message}</p>
+                    <small>我听到：{chineseFeedback.input || '—'} · 答案：{chineseFeedback.answer}</small>
+                    <div className="result-actions">
+                      <button type="button" className="primary-button" onClick={moveToNextChineseTask}>下一题</button>
+                    </div>
+                  </div>
+                )}
+                {feedback && <p className="feedback">{feedback}</p>}
+              </>
+            ) : (
+              <p className="soft-text">今天的中文题单正在准备。</p>
+            )}
+          </div>
+
+          <div className="task-list chinese-task-list">
+            {chineseTasks.map((task, index) => {
+              const item = getChineseItemById(task.itemId)
+              if (!item) return null
+              return (
+                <button
+                  className={`${task.id === activeChineseTask?.id ? 'task-card active' : 'task-card'} ${task.completed ? 'done' : ''}`}
+                  key={task.id}
+                  type="button"
+                  onClick={() => selectChineseTask(task.id)}
+                >
+                  <WordPicture emoji={item.emoji} theme={item.theme} label={item.hanzi} small />
+                  <span className="task-index">{index + 1}</span>
+                  <strong>{item.hanzi}</strong>
+                  <small>{chineseSkillLabel[task.skill]} · {task.completed ? '完成啦' : '点我练习'}</small>
+                  <span className="stars">{Array.from({ length: task.stars }).map((_, starIndex) => <UiIcon key={starIndex} iconKey="star" label="星星" className="task-star-icon" />)}</span>
+                  {task.completed && <span className="done-ribbon">✓</span>}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      {view === 'practice' && practiceSubject === 'math' && (
+        <section className="practice-layout math-layout">
+          <div className="card practice-card math-practice-card">
+            {activeMathQuestion ? (
+              <>
+                <div className="practice-topline">
+                  <span>第 {todayMathQuestions.findIndex((question) => question.id === activeMathQuestion.id) + 1}/{todayMathQuestions.length} 题</span>
+                  <strong>{mathCompletedCount}/{todayMathQuestions.length} 已完成</strong>
+                </div>
+                <progress className="progress-wrap practice-progress" max="100" value={mathProgress} aria-label={`数学练习进度 ${mathProgress}%`} />
+                <p className="soft-text math-daily-hint">每天随机 15 题，包含加、减、乘、除和逻辑题。</p>
+                <div className={`math-question-stage${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-question-stage' : ''}`}>
+                  {!activeMathQuestion.topic.startsWith('spatial-') && <div className="math-question-badge">{activeMathQuestion.emoji}</div>}
+                  <div className={activeMathQuestion.topic.startsWith('spatial-') ? 'spatial-question-content' : ''}>
+                    <p className="eyebrow">{mathTopicLabels[activeMathQuestion.topic]} · 难度 {activeMathQuestion.difficulty}</p>
+                    <h2 className={`math-question-title${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-question-title' : ''}`}>{activeMathQuestion.prompt}</h2>
+                    {activeMathQuestion.topic.startsWith('spatial-') && spatialQuestionVisuals[activeMathQuestion.id]?.promptSvg && (
+                      <div className="spatial-visual-card">
+                        <p className="soft-text spatial-visual-label">{spatialQuestionVisuals[activeMathQuestion.id]?.promptLabel}</p>
+                        <div
+                          className="spatial-visual-board"
+                          aria-hidden="true"
+                          dangerouslySetInnerHTML={{ __html: spatialQuestionVisuals[activeMathQuestion.id]?.promptSvg ?? '' }}
+                        />
+                      </div>
+                    )}
+                    <p className="soft-text">请选择最合适的答案。</p>
+                    {(
+                      <button
+                        type="button"
+                        className="ghost-button math-read-button"
+                        disabled={speaking || listening}
+                        onClick={() => void handleSpeakMathQuestion(activeMathQuestion)}
+                      >
+                        🔊 播放题目
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="math-choice-grid">
+                  {activeMathQuestion.choices.map((choice) => {
+                    const isSelected = mathFeedback?.selectedChoice === choice
+                    const isCorrect = Boolean(mathFeedback && mathFeedback.stars > 0 && mathFeedback.answer === choice)
+                    return (
+                      <button
+                        key={choice}
+                        type="button"
+                        className={`math-choice-button${isSelected ? ' selected' : ''}${mathFeedback && isCorrect ? ' correct' : ''}${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-choice-button' : ''}`}
+                        onClick={() => handleMathChoice(activeMathQuestion, choice)}
+                      >
+                        {activeMathQuestion.topic.startsWith('spatial-') && spatialQuestionVisuals[activeMathQuestion.id]?.choiceSvgs?.[choice] ? (
+                          <>
+                            <span
+                              className="spatial-choice-art"
+                              aria-hidden="true"
+                              dangerouslySetInnerHTML={{ __html: spatialQuestionVisuals[activeMathQuestion.id]?.choiceSvgs?.[choice] ?? '' }}
+                            />
+                            <span className="spatial-choice-text">{choice}</span>
+                          </>
+                        ) : (
+                          choice
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+                {mathFeedback && (
+                  <div className="practice-result math-result" aria-live="polite">
+                    <div className="result-stars">
+                      {Array.from({ length: 3 }).map((_, index) => (
+                        <UiIcon key={index} iconKey="star" label="星星" className={index < mathFeedback.stars ? 'result-star earned' : 'result-star'} />
+                      ))}
+                    </div>
+                    <strong>{mathFeedback.score} 分</strong>
+                    <p>{mathFeedback.message}</p>
+                    {mathFeedback.stars > 0 ? (
+                      <>
+                        <small>你的答案：{mathFeedback.selectedChoice} · 正确答案：{mathFeedback.answer}</small>
+                        <p className="math-explanation">解析：{activeMathQuestion.explanation}</p>
+                      </>
+                    ) : (
+                      <small>你的答案：{mathFeedback.selectedChoice} · 先不显示答案，再试下一题吧。</small>
+                    )}
+                    <div className="result-actions">
+                      <button type="button" className="primary-button" onClick={moveToNextMathQuestion}>
+                        下一题
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {feedback && <p className="feedback">{feedback}</p>}
+              </>
+            ) : (
+              <p>这一类题目正在准备中。</p>
+            )}
+          </div>
+
+          <div className="task-list math-task-list">
+            {todayMathQuestions.map((question, index) => {
+              const stars = mathStars[question.id] ?? 0
+              const done = mathCompletedIds.includes(question.id)
+              return (
+                <button
+                  key={question.id}
+                  type="button"
+                  className={`${question.id === activeMathQuestion?.id ? 'task-card active' : 'task-card'} ${done ? 'done' : ''}`}
+                  onClick={() => selectMathQuestion(question.id)}
+                >
+                  <span className="math-task-emoji" aria-hidden="true">{question.emoji}</span>
+                  <span className="task-index">{index + 1}</span>
+                  <strong>{question.prompt}</strong>
+                  <small>{question.tags.join(' · ')}</small>
+                  <span className="stars">{Array.from({ length: stars }).map((_, starIndex) => <UiIcon key={starIndex} iconKey="star" label="星星" className="task-star-icon" />)}</span>
+                  {done && <span className="done-ribbon">✓</span>}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
       {view === 'garden' && (
         <section className="garden-home">
           <div className="card garden-hero-card">
@@ -1076,6 +2317,26 @@ function App() {
         <section className="card">
           <p className="eyebrow">仓库</p>
           <h2>所有材料都在这里</h2>
+          {(hasSummonedPartner(state) || getTotalCardCount(state) > 0) && (
+            <article
+              className="reward-card card-entry"
+              role="button"
+              tabIndex={0}
+              aria-label="进入卡片图鉴"
+              onClick={() => setView('cards')}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setView('cards')
+                }
+              }}
+            >
+              <img src="/items/卡片icon通用.png" alt="卡片" className="card-entry-icon" />
+              <h3>卡片图鉴</h3>
+              <p>{getTotalCardCount(state) > 0 ? `已收集 ${getTotalCardCount(state)} 张卡片，去看看吧` : '已解锁卡片功能，去看看吧'}</p>
+              <button type="button" className="ghost-button">进入卡片</button>
+            </article>
+          )}
           <div className="reward-grid inventory-grid">
             {Object.keys(inventoryCatalog).map((key) => (
               <DraggableInventoryItem key={key} itemKey={key as InventoryKey} count={state.inventory[key as InventoryKey]} large />
@@ -1087,7 +2348,7 @@ function App() {
       {view === 'shop' && (
         <section className="card">
           <p className="eyebrow">星星兑换</p>
-          <h2>用星星换阳光、雨露、种子和鸡食料</h2>
+          <h2>用星星换阳光、雨露、种子、鸡食料和牛奶</h2>
           <p className="soft-text inline-stat">当前可兑换星星：<UiIcon iconKey="star" label="星星" className="tiny-inline-icon" /> {state.starBank}</p>
           <div className="factory-grid">
             {shopItems.map((item) => {
@@ -1145,7 +2406,7 @@ function App() {
           </div>
           <h3>最近抽到</h3>
           <div className="reward-grid inventory-grid">
-            {state.lotteryHistory.length ? state.lotteryHistory.slice(0, 8).map((record) => (
+            {recentLotteryHistory.length ? recentLotteryHistory.map((record) => (
               <article className="reward-card" key={record.id}>
                 {record.key ? <ItemIcon itemKey={record.key} /> : <UiIcon iconKey="star" label="星星" className="item-icon" />}
                 <h3>{record.label}</h3>
@@ -1160,7 +2421,7 @@ function App() {
       {view === 'factory' && (
         <section className="card">
           <p className="eyebrow">工厂制作台</p>
-          <h2 className="section-title-with-icon"><UiIcon iconKey="factory" label="工厂" className="title-icon" />制作草莓啵啵和蛋挞来解锁伙伴</h2>
+          <h2 className="section-title-with-icon"><UiIcon iconKey="factory" label="工厂" className="title-icon" />制作草莓啵啵、冰草莓啵啵、蛋挞和草莓蛋糕作为招待材料</h2>
           {craftAnimation && <CraftingStage animation={craftAnimation} />}
           <div className="recipe-grid">
             {recipes.map((recipe) => (
@@ -1183,25 +2444,157 @@ function App() {
       {view === 'partners' && (
         <section className="card">
           <p className="eyebrow">角色解锁</p>
-          <h2>制作高级道具，邀请 4 个星星伙伴</h2>
+          <h2>用点心招待，邀请 4 个星星伙伴</h2>
+          {treatAnimation && (
+            <TreatStage
+              animation={treatAnimation}
+              partners={characters.filter((character) => character.id === 'round-hero' || state.unlockedCharacters.includes(character.id))}
+            />
+          )}
           <div className="mix-panel">
             <div>
-              <h3>招待点数 {state.treatPoints}</h3>
-              <p className="soft-text">草莓啵啵和蛋挞都是高级道具，每制作 1 个获得 1 点。</p>
+              <h3>招待材料 {treatItemKeys.reduce((sum, key) => sum + (state.inventory[key] ?? 0), 0)} 个</h3>
+              <p className="soft-text">草莓啵啵、冰草莓啵啵、蛋挞和草莓蛋糕都是招待材料，每个算 1 个。材料足够时会先确认，再在招待桌等待约 10 秒召唤伙伴。</p>
+            </div>
+            <div className="treat-stock" aria-label="可用招待材料">
+              {treatItemKeys.map((key) => (
+                <span key={key}><ItemIcon itemKey={key} className="mini-status-icon" /> ×{state.inventory[key] ?? 0}</span>
+              ))}
             </div>
           </div>
+          {pendingPartnerId && (
+            <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label="确认招待材料">
+              <div className="confirm-card treat-confirm-card">
+                {(() => {
+                  const character = characters.find((item) => item.id === pendingPartnerId)
+                  const neededPoints = character ? character.points : 0
+                  const selectedPoints = getOfferingPoints(pendingOfferings)
+                  const exactAuto = neededPoints > 0 && treatItemKeys.reduce((sum, key) => sum + (state.inventory[key] ?? 0), 0) === neededPoints
+                  return (
+                    <>
+                      <h3>确认招待 {character?.name}</h3>
+                      <p className="soft-text">需要 {neededPoints} 个招待材料，当前选择 {selectedPoints} 个。{exactAuto ? '材料刚好满足，已自动放入。' : '请选择要放上桌的材料。'}</p>
+                      <div className="treat-picker">
+                        {treatItemKeys.map((key) => {
+                          const stock = state.inventory[key] ?? 0
+                          const current = pendingOfferings[key] ?? 0
+                          return (
+                            <label key={key}>
+                              <ItemIcon itemKey={key} className="recipe-ingredient-icon" />
+                              <span>{inventoryCatalog[key].label}</span>
+                              <div className="treat-stepper">
+                                <button
+                                  type="button"
+                                  disabled={exactAuto || current <= 0}
+                                  onClick={() => updatePendingOffering(key, current - 1)}
+                                  aria-label={`减少${inventoryCatalog[key].label}`}
+                                >−</button>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={stock}
+                                  value={current}
+                                  onChange={(event) => updatePendingOffering(key, Number(event.target.value))}
+                                  disabled={exactAuto}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={exactAuto || current >= stock}
+                                  onClick={() => updatePendingOffering(key, current + 1)}
+                                  aria-label={`增加${inventoryCatalog[key].label}`}
+                                >+</button>
+                                {current > 0 && !exactAuto && (
+                                  <button
+                                    type="button"
+                                    className="clear-btn"
+                                    onClick={() => updatePendingOffering(key, 0)}
+                                    aria-label={`清除${inventoryCatalog[key].label}`}
+                                  >✕</button>
+                                )}
+                              </div>
+                              <small>库存 {stock}</small>
+                            </label>
+                          )
+                        })}
+                      </div>
+                      <div className="confirm-actions">
+                        <button type="button" className="ghost-button" onClick={closeTreatConfirm}>取消</button>
+                        <button type="button" className="primary-button" disabled={selectedPoints < neededPoints} onClick={confirmInvitePartner}>确认招待</button>
+                      </div>
+                    </>
+                  )
+                })()}
+              </div>
+            </div>
+          )}
           <div className="character-grid">
             {characters.map((character) => {
               const unlocked = state.unlockedCharacters.includes(character.id)
+              const isNext = getNextLockedPartner()?.id === character.id
+              const neededPoints = getRequiredOfferingPoints(character.points)
+              const availableTreatPoints = treatItemKeys.reduce((sum, key) => sum + (state.inventory[key] ?? 0), 0)
+              const materialGap = Math.max(neededPoints - availableTreatPoints, 0)
+              const canInvite = !unlocked && isNext && materialGap === 0
+              const partnerPower = getCurrentPartnerPower(character)
               return (
-                <article className={unlocked ? 'character-card unlocked' : 'character-card'} key={character.id}>
+                <article className={unlocked ? 'character-card unlocked' : canInvite ? 'character-card invite-ready' : 'character-card'} key={character.id}>
                   <MiniCharacter className={character.className} imageSrc={character.imageSrc} name={character.name} />
                   <h3>{character.name}</h3>
-                  <p>{unlocked ? '已解锁，会出现在花园里' : `${character.points} 招待点解锁`}</p>
+                  <p>{unlocked ? '已解锁，会出现在花园里' : `需要 ${character.points} 个招待材料`}</p>
+                  {character.basePower > 0 && <small className="partner-power">武力值 {partnerPower}</small>}
+                  {!unlocked && (
+                    <button type="button" className={canInvite ? 'primary-button invite-ready-button' : 'ghost-button'} disabled={!canInvite || Boolean(treatAnimation)} onClick={() => handleInvitePartner(character.id)}>
+                      {canInvite
+                        ? <><span>可以招待</span><small>立即邀请</small></>
+                        : isNext
+                          ? `材料还差 ${materialGap} 个`
+                          : '先邀请前一个伙伴'}
+                    </button>
+                  )}
                 </article>
               )
             })}
           </div>
+
+          <div className="adventure-section">
+            <h3 className="section-title-with-icon">
+              <img src="/items/探险入口icon通用.png" alt="探险" className="title-icon card-title-icon" />
+              探险入口
+            </h3>
+            {!isAdventureUnlocked(state) ? (
+              <p className="empty-state">
+                持有至少 1 张卡片可解锁探险。当前已收集 {getTotalCardCount(state)} 张，去词库练习集卡吧。
+                <button type="button" className="ghost-button" onClick={() => setView('cards')}>查看卡片</button>
+              </p>
+            ) : (
+              <div className="adventure-world-grid">
+                {adventureWorlds.map((world) => {
+                  const locked = !['ice'].includes(world.id)
+                  return (
+                    <button
+                      type="button"
+                      className={`adventure-world-tile${locked ? ' locked' : ''}`}
+                      key={world.id}
+                      onClick={() => {
+                        if (locked) {
+                          setFeedback(`${world.name}即将开放，敬请期待！`)
+                          window.setTimeout(() => setFeedback(''), 4000)
+                        } else {
+                          setWorldEntryPopup(world)
+                        }
+                      }}
+                      aria-label={locked ? `${world.name}（即将开放）` : `进入${world.name}`}
+                    >
+                      <img src={world.imageSrc} alt={world.name} className="adventure-world-tile-img" />
+                      <span className="adventure-world-tile-name">{world.name}{locked ? '（即将开放）' : ''}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {feedback && <p className="feedback">{feedback}</p>}
         </section>
       )}
 
@@ -1237,7 +2630,8 @@ function App() {
           <div className="word-layout">
             <div className="word-list">
               {filteredCurriculum.length ? filteredCurriculum.map((item) => {
-                const score = getMasteryScore(state.mastery[item.id])
+                const masteryPoints = state.mastery[item.id]?.masteryPoints ?? 0
+                const availableDraws = getAvailableCardDraws(state.mastery[item.id])
                 return (
                   <button
                     className={item.id === selectedWord?.id ? 'word-row active' : 'word-row'}
@@ -1247,7 +2641,10 @@ function App() {
                   >
                     <strong>{item.text}</strong>
                     <span>{item.meaning}</span>
-                    <small>{item.level.toUpperCase()} · {item.theme} · 难度 {item.difficulty} · 熟练度 {score}%</small>
+                    <small>
+                      {item.level.toUpperCase()} · {item.theme} · 难度 {item.difficulty} · 点数 {masteryPoints}
+                      {availableDraws > 0 ? ` · 可抽卡 ${availableDraws} 次` : ''}
+                    </small>
                   </button>
                 )
               }) : <p className="empty-state">没有找到匹配的词，换个关键词试试。</p>}
@@ -1260,20 +2657,202 @@ function App() {
                 <p className="meaning">{selectedWord.meaning}</p>
                 <p className="soft-text">{selectedWord.prompt}</p>
                 <p className="word-meta">{selectedWord.source === 'custom' ? '自定义词库' : '内置词库'} · {selectedWord.unit} · {selectedWord.ageRange[0]}-{selectedWord.ageRange[1]} 岁 · 每 {selectedWord.reviewIntervalDays} 天复习</p>
-                <meter min="0" max="100" value={getMasteryScore(state.mastery[selectedWord.id])} />
-                <span>熟练度 {getMasteryScore(state.mastery[selectedWord.id])}%</span>
+                <meter min="0" max="100" value={state.mastery[selectedWord.id]?.masteryPoints ?? 0} />
+                <span>熟练度点数 {state.mastery[selectedWord.id]?.masteryPoints ?? 0} / 100</span>
+                <p className="soft-text">
+                  每次发音 80 分以上 +1 点
+                  {(() => {
+                    const available = getAvailableCardDraws(state.mastery[selectedWord.id])
+                    return available > 0 ? ` · 可抽卡片 ${available} 次` : ''
+                  })()}
+                </p>
                 <div className="practice-actions">
                   <button type="button" className="ghost-button" disabled={speaking} onClick={() => void speakPracticeItem(selectedWord)}>
                     试听英文和中文
                   </button>
-                  <button type="button" className="primary-button" disabled={listening || speaking} onClick={() => handleFreePractice(selectedWord.id)}>
-                    自由练习
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={speaking}
+                    onPointerDown={(event) => {
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                      startHoldFreePractice(selectedWord.id)
+                    }}
+                    onPointerUp={stopHoldChineseTask}
+                    onPointerCancel={stopHoldChineseTask}
+                  >
+                    {listening ? '松开就检查...' : '按住自由练习'}
                   </button>
                 </div>
                 <p className="soft-text">自由练习只提升熟练度，不获得星星；星星来自每日任务。</p>
               </article>
             )}
           </div>
+          {feedback && <p className="feedback">{feedback}</p>}
+        </section>
+      )}
+
+      {view === 'cards' && (
+        <section className="card cards-page">
+          <p className="eyebrow">卡片图鉴</p>
+          <h2 className="section-title-with-icon">
+            <img src="/items/卡片icon通用.png" alt="卡片" className="title-icon card-title-icon" />
+            收集卡片，升级稀有度
+          </h2>
+          <p className="soft-text">
+            词库每个单词每次练习达 80 分累计 1 点熟练度，每 10 点熟练度可抽奖 1 次。每次抽奖 70% 概率抽到卡片（从全卡片库随机），10 张 R 可升级为 SR，10 张 SR 可升级为 SSR。
+          </p>
+
+          <div className="card-collection">
+            <h3>我的卡片</h3>
+            <div className="reward-grid card-grid">
+              {Array.from(new Map(cardTemplates.map((template) => [template.element, template])).values()).map((baseTemplate) => {
+                const ownedCards = state.cards.filter((card) => card.element === baseTemplate.element)
+                const hasOwned = ownedCards.some((card) => card.amount > 0)
+                const displayCard = [...ownedCards].sort((a, b) => cardUpgradeChain.indexOf(b.rarity) - cardUpgradeChain.indexOf(a.rarity))[0]
+                const displayTemplate = displayCard ? cardTemplates.find((template) => template.id === displayCard.templateId) ?? baseTemplate : baseTemplate
+                const totalAmount = ownedCards.reduce((sum, card) => sum + card.amount, 0)
+                const rarityAmounts = cardUpgradeChain.map((rarity) => ({
+                  rarity,
+                  amount: ownedCards.filter((card) => card.rarity === rarity).reduce((sum, card) => sum + card.amount, 0),
+                }))
+
+                return (
+                  <article className={`card-instance card-kind-instance ${hasOwned ? `rarity-${displayTemplate.rarity.toLowerCase()}` : 'card-locked'}`} key={baseTemplate.element}>
+                    <div className="card-image-wrap">
+                      <img src={displayTemplate.imageSrc} alt={baseTemplate.name} className="card-image" />
+                    </div>
+                    <div className="card-info">
+                      <h3>{baseTemplate.name}</h3>
+                      {hasOwned ? (
+                        <>
+                          <strong className="card-amount">共 ×{totalAmount}</strong>
+                          <div className="card-rarity-counts" aria-label={`${baseTemplate.name}各稀有度数量`}>
+                            {rarityAmounts.map(({ rarity, amount }) => (
+                              <span className={`card-rarity-count rarity-${rarity.toLowerCase()}`} key={rarity}>
+                                {rarityLabel[rarity]} ×{amount}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="card-upgrade-actions">
+                            {cardUpgradeChain.slice(0, -1).map((rarity) => {
+                              const amount = rarityAmounts.find((item) => item.rarity === rarity)?.amount ?? 0
+                              const canUpgrade = canUpgradeCard(state, rarity, baseTemplate.element)
+                              return (
+                                <button
+                                  type="button"
+                                  className="ghost-button card-upgrade-btn"
+                                  disabled={!canUpgrade}
+                                  key={rarity}
+                                  onClick={() => {
+                                    const result = upgradeCard(state, rarity, baseTemplate.element)
+                                    if (result.ok && result.upgradedTo) {
+                                      setState(result.state)
+                                      showPrizePopup(
+                                        undefined,
+                                        `${result.upgradedTo.name} ${rarityLabel[result.upgradedTo.rarity]} ×1`,
+                                        '升级成功！',
+                                        result.upgradedTo.imageSrc,
+                                        false,
+                                      )
+                                      setFeedback(`合成升级：10 张 ${rarityLabel[rarity]} ${baseTemplate.name} → 1 张 ${rarityLabel[result.upgradedTo.rarity]} ${baseTemplate.name}！`)
+                                    } else {
+                                      setFeedback(`需要 ${CARD_UPGRADE_COST} 张 ${rarityLabel[rarity]} ${baseTemplate.name} 才能升级。`)
+                                    }
+                                  }}
+                                >
+                                  {canUpgrade ? `${rarityLabel[rarity]} 升 ${rarityLabel[cardUpgradeChain[cardUpgradeChain.indexOf(rarity) + 1]]}` : `${rarityLabel[rarity]} 还需 ${Math.max(CARD_UPGRADE_COST - amount, 0)} 张`}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <strong className="card-amount muted">未获得</strong>
+                          <p className="soft-text card-locked-tip">去词库练习，攒满 10 点熟练度后抽卡解锁。</p>
+                          <button type="button" className="primary-button card-upgrade-btn" onClick={() => setView('words')}>去词库练习</button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="card-draw-zone">
+            <h3>可抽奖的单词</h3>
+            <p className="soft-text">每个单词熟练度达 10 的倍数解锁 1 次卡片抽奖，70% 概率抽到卡片。</p>
+            {(() => {
+              const drawableItems = activeCurriculum
+                .map((item) => ({ item, available: getAvailableCardDraws(state.mastery[item.id]) }))
+                .filter((entry) => entry.available > 0)
+              if (drawableItems.length === 0) {
+                return (
+                  <div className="empty-state card-draw-empty">
+                    <p>暂无可抽奖的单词。继续练习积累熟练度吧。</p>
+                    <button type="button" className="primary-button" onClick={() => setView('words')}>去词库练习</button>
+                  </div>
+                )
+              }
+              return (
+                <div className="reward-grid card-draw-grid">
+                  {drawableItems.map(({ item, available }) => (
+                    <article className="reward-card card-draw-card" key={item.id}>
+                      <strong>{item.text}</strong>
+                      <span>{item.meaning}</span>
+                      <small>可抽 {available} 次</small>
+                      <button
+                        type="button"
+                        className="primary-button"
+                        onClick={() => {
+                          const result = drawCard(state, item.id)
+                          if (result.record) {
+                            setState(result.state)
+                            const template = cardTemplates.find((entry) => entry.id === result.record!.templateId)
+                            showPrizePopup(
+                              undefined,
+                              template ? `${template.name} ${rarityLabel[template.rarity]} ×1` : '卡片 ×1',
+                              '抽到卡片！',
+                              template?.imageSrc,
+                              false,
+                            )
+                            setFeedback(`从「${item.text}」抽到 ${rarityLabel[template?.rarity ?? 'R']} 级${template?.name ?? '卡片'} ×1！`)
+                          } else {
+                            setState(result.state)
+                            setFeedback(`从「${item.text}」没抽到卡片，下次再来吧。`)
+                          }
+                        }}
+                      >
+                        抽 1 张
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              )
+            })()}
+          </div>
+
+          {state.cardDrawHistory.length > 0 && (
+            <div className="card-history">
+              <h3>最近抽到</h3>
+              <div className="reward-grid inventory-grid">
+                {state.cardDrawHistory.slice(0, 10).map((record) => {
+                  const template = cardTemplates.find((item) => item.id === record.templateId)
+                  return (
+                    <article className="reward-card" key={record.id}>
+                      {template ? <img src={template.imageSrc} alt={template.name} className="item-icon" /> : <UiIcon iconKey="star" label="卡片" className="item-icon" />}
+                      <h3>{template?.name ?? '卡片'}</h3>
+                      <p>{record.date}</p>
+                      <strong>{rarityLabel[record.rarity]}</strong>
+                    </article>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {feedback && <p className="feedback">{feedback}</p>}
         </section>
       )}
@@ -1288,6 +2867,7 @@ function App() {
             <InfoTile label="可兑换星星" value={state.starBank} />
             <InfoTile label="啵啵杯数" value={state.bobaCups} />
             <InfoTile label="蛋挞数量" value={state.eggTarts} />
+            <InfoTile label="草莓蛋糕" value={state.strawberryCakes} />
             <InfoTile label="招待点数" value={state.treatPoints} />
             <InfoTile label="解锁角色" value={state.unlockedCharacters.length} />
             <InfoTile label="完成天数" value={state.missions.filter((mission) => mission.completed).length} />
@@ -1296,9 +2876,60 @@ function App() {
           <h3>需要多练的词</h3>
           <ul className="weak-list">
             {weakWords.length ? weakWords.map((item) => (
-              <li key={item.id}>{item.text} · 熟练度 {getMasteryScore(state.mastery[item.id])}%</li>
+              <li key={item.id}>{item.text} · 点数 {state.mastery[item.id]?.masteryPoints ?? 0}</li>
             )) : <li>还没有薄弱词，先完成几次练习吧。</li>}
           </ul>
+
+          <section className="parent-settings-card">
+            <h3>朗读语速设置</h3>
+            <p className="soft-text">数值越小读得越慢。声母、韵母建议保持慢一点，方便小朋友跟读。</p>
+            <div className="profile-controls speech-rate-controls">
+              <label>
+                英语朗读 {state.speechSettings.englishRate.toFixed(2)}x
+                <input
+                  min="0.45"
+                  max="1.2"
+                  step="0.01"
+                  type="range"
+                  value={state.speechSettings.englishRate}
+                  onChange={(event) => handleSpeechSettingsChange({ englishRate: Number(event.target.value) })}
+                />
+              </label>
+              <label>
+                中文词语朗读 {state.speechSettings.chineseRate.toFixed(2)}x
+                <input
+                  min="0.45"
+                  max="1.2"
+                  step="0.01"
+                  type="range"
+                  value={state.speechSettings.chineseRate}
+                  onChange={(event) => handleSpeechSettingsChange({ chineseRate: Number(event.target.value) })}
+                />
+              </label>
+              <label>
+                拼音声母韵母 {state.speechSettings.pinyinRate.toFixed(2)}x
+                <input
+                  min="0.45"
+                  max="1.2"
+                  step="0.01"
+                  type="range"
+                  value={state.speechSettings.pinyinRate}
+                  onChange={(event) => handleSpeechSettingsChange({ pinyinRate: Number(event.target.value) })}
+                />
+              </label>
+            </div>
+            <div className="hero-actions">
+              <button type="button" className="ghost-button" onClick={() => void speakPracticeText('Hello, apple.', 'en-US')}>
+                试听英语
+              </button>
+              <button type="button" className="ghost-button" onClick={() => void speakPracticeText('妈妈。爸爸。', 'zh-CN')}>
+                试听中文
+              </button>
+              <button type="button" className="ghost-button" onClick={() => void speakPracticeText('波。坡。摸。', 'zh-CN', { rate: state.speechSettings.pinyinRate, pitch: 1.18 })}>
+                试听拼音
+              </button>
+            </div>
+          </section>
 
           <h3>游戏流水日志</h3>
           <div className="event-log-box">
@@ -1366,6 +2997,7 @@ function App() {
                 <div><strong>连续天数</strong> {String(snapshotDetail.streak ?? 0)}</div>
                 <div><strong>啵啵杯</strong> {String(snapshotDetail.bobaCups ?? 0)}</div>
                 <div><strong>蛋挞</strong> {String(snapshotDetail.eggTarts ?? 0)}</div>
+                <div><strong>草莓蛋糕</strong> {String(snapshotDetail.strawberryCakes ?? 0)}</div>
                 <div><strong>招待点数</strong> {String(snapshotDetail.treatPoints ?? 0)}</div>
               </div>
               <h4>仓库物品</h4>
@@ -1504,10 +3136,12 @@ const viewLabel: Record<View, string> = {
   partners: '伙伴',
   words: '词库',
   parent: '家长',
+  cards: '卡片',
 }
 
 const eventLabel: Record<string, string> = {
   practice_stars: '练习得星',
+  chinese_stars: '中文得星',
   lottery: '抽奖',
   shop_buy: '兑换',
   craft: '制作',
@@ -1575,6 +3209,42 @@ function CraftingStage({ animation }: { animation: CraftAnimation }) {
       <div className="crafting-progress"><span /></div>
       <strong>{animation.recipeName} 制作中...</strong>
       <small>材料正在进入机器，约 10 秒后完成。</small>
+    </div>
+  )
+}
+
+function TreatStage({ animation, partners }: { animation: TreatAnimation; partners: typeof characters }) {
+  const offeringEntries = treatItemKeys
+    .map((key) => ({ key, amount: animation.offerings[key] ?? 0 }))
+    .filter((item) => item.amount > 0)
+
+  return (
+    <div className="treat-stage" aria-live="polite">
+      <div className="treat-sparkles" aria-hidden="true">
+        {Array.from({ length: 12 }).map((_, index) => <span key={index}>✦</span>)}
+      </div>
+      <div className="treat-table">
+        <img className="treat-table-image" src="/items/招待桌子.png" alt="招待桌子" />
+        <div className="treat-partner-row" aria-label="当前已有伙伴">
+          {partners.map((partner) => (
+            <MiniCharacter key={partner.id} className={partner.className} imageSrc={partner.imageSrc} name={partner.name} />
+          ))}
+        </div>
+        <div className="treat-table-offerings" aria-label="桌上的招待材料">
+          {offeringEntries.map(({ key, amount }) => (
+            <div className="treat-table-stack" key={key}>
+              <ItemIcon itemKey={key} className="treat-table-item" />
+              <span>×{amount}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="summon-portal">
+        <MiniCharacter className={animation.characterClassName} imageSrc={animation.characterImageSrc} name={animation.characterName} />
+      </div>
+      <div className="crafting-progress"><span /></div>
+      <strong>正在招待 {animation.characterName}...</strong>
+      <small>点心已经放上桌，约 10 秒后新伙伴出现。预计武力值 {animation.characterPower}</small>
     </div>
   )
 }
@@ -1799,7 +3469,7 @@ function ItemIcon({ itemKey, className = '' }: { itemKey: InventoryKey; classNam
 function TopNavIcon({ view }: { view: View }) {
   return (
     <span className="top-nav-icon" aria-hidden="true">
-      <img src={`/top-icons/${viewLabel[view]}图标.png`} alt="" />
+      <img src={`/top-icons/${viewLabel[view]}图标.png`} alt="" onError={(event) => { event.currentTarget.style.display = 'none' }} />
     </span>
   )
 }
@@ -1980,14 +3650,40 @@ function StarBurst({ stars, text }: { stars: number; text: string }) {
   )
 }
 
-function PrizeBurst({ itemKey, text, title = '抽到啦！' }: { itemKey?: InventoryKey; text: string; title?: string }) {
+function PrizeBurst({
+  itemKey,
+  text,
+  title = '抽到啦！',
+  power,
+  manual,
+  partnerImageSrc,
+  isStars,
+  onClose,
+}: {
+  itemKey?: InventoryKey
+  text: string
+  title?: string
+  power?: number
+  manual?: boolean
+  partnerImageSrc?: string
+  isStars?: boolean
+  onClose?: () => void
+}) {
   return (
-    <div className="prize-burst" aria-live="polite" aria-label={`抽到 ${text}`}>
-      <div className="prize-box">
-        <UiIcon iconKey="gachaMachine" label="扭蛋机" className="gift-lid" />
-        {itemKey ? <ItemIcon itemKey={itemKey} className="prize-emoji" /> : <UiIcon iconKey="gachaMachine" label="伙伴" className="prize-emoji" />}
+    <div className={`prize-burst ${manual ? 'manual-prize-burst' : ''}`} aria-live="polite" aria-label={`抽到 ${text}`}>
+      <div className={`prize-box ${itemKey || isStars ? '' : 'partner-prize-box'}`}>
+        <UiIcon iconKey="popup" label="弹窗" className="gift-lid" />
+        {itemKey
+          ? <ItemIcon itemKey={itemKey} className="prize-emoji" />
+          : isStars
+            ? <UiIcon iconKey="star" label="星星" className="prize-emoji" />
+            : partnerImageSrc
+              ? <img src={partnerImageSrc} alt="" className="prize-partner-image" />
+              : <UiIcon iconKey="gachaMachine" label="伙伴" className="prize-emoji" />}
         <strong>{title}</strong>
         <span>{text}</span>
+        {typeof power === 'number' && <em className="partner-popup-power">武力值 {power}</em>}
+        {manual && <button type="button" className="primary-button prize-close-button" onClick={onClose}>开心收下</button>}
       </div>
     </div>
   )

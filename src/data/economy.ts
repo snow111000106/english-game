@@ -16,8 +16,12 @@ export const inventoryCatalog: Record<InventoryKey, { label: string; emoji: stri
   pearl: { label: '珍珠', emoji: '⚪', group: '工厂材料', iconSrc: '/items/珍珠.png', source: '工厂搓珍珠（面粉→珍珠）· 抽奖' },
   tea: { label: '茶底', emoji: '🍵', group: '工厂材料', iconSrc: '/items/茶底.png', source: '工厂熬茶底（茶叶→茶底）· 抽奖' },
   milk: { label: '牛奶', emoji: '🥛', group: '工厂材料', iconSrc: '/items/牛奶.png', source: '抽奖保底' },
+  iceCube: { label: '冰块', emoji: '🧊', group: '冰雪世界材料', iconSrc: '/items/冰块.png', source: '冰雪世界探险奖励' },
+  sapphire: { label: '蓝宝石', emoji: '🔷', group: '冰雪世界材料', iconSrc: '/items/蓝宝石.png', source: '冰雪世界探险奖励' },
   strawberryBoba: { label: '草莓啵啵', emoji: '🧋', group: '高级道具', iconSrc: '/items/草莓啵啵奶茶.png', source: '工厂制作（草莓+珍珠+茶底+牛奶）' },
+  iceStrawberryBoba: { label: '冰草莓啵啵', emoji: '🧊🧋', group: '高级道具', iconSrc: '/items/冰草莓啵啵奶茶.png', source: '冰块+草莓啵啵' },
   eggTart: { label: '蛋挞', emoji: '🥧', group: '高级道具', iconSrc: '/items/蛋挞.png', source: '工厂制作（鸡蛋+面粉+牛奶）' },
+  strawberryCake: { label: '草莓蛋糕', emoji: '🍰', group: '高级道具', iconSrc: '/items/草莓蛋糕.png', source: '工厂制作（草莓+面粉+鸡蛋+牛奶）' },
 }
 
 export const shopItems: ShopItem[] = [
@@ -29,6 +33,7 @@ export const shopItems: ShopItem[] = [
   { key: 'teaLeafSeed', cost: 4 },
   { key: 'chicken', cost: 20 },
   { key: 'strawberry', cost: 12, shortcut: true },
+  { key: 'milk', cost: 30 },
 ]
 
 export const lotteryPrizes: LotteryPrize[] = [
@@ -87,6 +92,16 @@ export const recipes: Recipe[] = [
     description: '草莓 2 + 珍珠 1 + 茶底 1 + 牛奶 1。',
   },
   {
+    id: 'ice-strawberry-boba',
+    name: '冰草莓啵啵',
+    emoji: '🧊🧋',
+    output: 'iceStrawberryBoba',
+    outputAmount: 1,
+    inputs: { strawberryBoba: 1, iceCube: 1 },
+    treatPoints: 1,
+    description: '把 1 个冰块放进 1 份草莓啵啵，做成冰草莓啵啵。',
+  },
+  {
     id: 'egg-tart',
     name: '蛋挞',
     emoji: '🥧',
@@ -95,6 +110,16 @@ export const recipes: Recipe[] = [
     inputs: { egg: 2, flour: 1, milk: 1 },
     treatPoints: 1,
     description: '鸡蛋 2 + 面粉 1 + 牛奶 1。',
+  },
+  {
+    id: 'strawberry-cake',
+    name: '草莓蛋糕',
+    emoji: '🍰',
+    output: 'strawberryCake',
+    outputAmount: 1,
+    inputs: { strawberry: 5, flour: 2, egg: 3, milk: 2 },
+    treatPoints: 1,
+    description: '草莓 5 + 面粉 2 + 鸡蛋 3 + 牛奶 2。',
   },
 ]
 

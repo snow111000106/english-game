@@ -22,8 +22,12 @@ export const createInitialInventory = (): Record<InventoryKey, number> => ({
   pearl: 0,
   tea: 0,
   milk: 0,
+  iceCube: 0,
+  sapphire: 0,
   strawberryBoba: 0,
+  iceStrawberryBoba: 0,
   eggTart: 0,
+  strawberryCake: 0,
 })
 
 export const createInitialGardenPlots = (): GardenPlot[] =>
@@ -129,8 +133,8 @@ const getDrawsSinceLastMilk = (state: GameState) => {
   return milkIndex === -1 ? state.lotteryHistory.length : milkIndex
 }
 
-export const getDailyLotteryStats = (mission: DailyMission) => {
-  const earnedStars = mission.tasks.reduce((sum, task) => sum + task.stars, 0)
+export const getDailyLotteryStats = (mission: DailyMission, chineseStars = 0) => {
+  const earnedStars = mission.tasks.reduce((sum, task) => sum + task.stars, 0) + chineseStars
   const availableDraws = Math.min(Math.floor(earnedStars / 10), 3)
   const claimedDraws = mission.lotteryClaimedCount ?? (mission.lotteryClaimed ? 1 : 0)
   const remainingDraws = Math.max(availableDraws - claimedDraws, 0)
@@ -146,7 +150,10 @@ export const getDailyLotteryStats = (mission: DailyMission) => {
 }
 
 export const drawLottery = (state: GameState, mission: DailyMission): GameState => {
-  const lotteryStats = getDailyLotteryStats(mission)
+  const chineseStars = state.chineseTasks
+    .filter((task) => task.date === mission.date)
+    .reduce((sum, task) => sum + task.stars, 0)
+  const lotteryStats = getDailyLotteryStats(mission, chineseStars)
   if (lotteryStats.remainingDraws <= 0) {
     return state
   }
@@ -348,13 +355,7 @@ export const craftRecipe = (state: GameState, recipeId: string) => {
   const inventory = addInventory(spendInputs(state.inventory, recipe.inputs), recipe.output, recipe.outputAmount)
   const bobaCups = recipe.output === 'strawberryBoba' ? state.bobaCups + recipe.outputAmount : state.bobaCups
   const eggTarts = recipe.output === 'eggTart' ? state.eggTarts + recipe.outputAmount : state.eggTarts
-  const treatPoints = state.treatPoints + recipe.treatPoints
-  const unlockedCharacters = Array.from(
-    new Set([
-      ...state.unlockedCharacters,
-      ...characterThresholds.filter((character) => treatPoints >= character.points).map((character) => character.id),
-    ]),
-  )
+  const strawberryCakes = recipe.output === 'strawberryCake' ? state.strawberryCakes + recipe.outputAmount : state.strawberryCakes
 
   return {
     ...state,
@@ -362,9 +363,36 @@ export const craftRecipe = (state: GameState, recipeId: string) => {
     ingredients: syncLegacyIngredients(inventory),
     bobaCups,
     eggTarts,
-    treatPoints,
-    unlockedCharacters,
+    strawberryCakes,
   }
 }
 
 export const canCraftRecipe = (state: GameState, recipe: Recipe) => hasInputs(state.inventory, recipe.inputs)
+
+export const invitePartner = (state: GameState, characterId: string, offerings: Partial<Record<InventoryKey, number>>, partnerPower?: number) => {
+  const character = characterThresholds.find((item) => item.id === characterId)
+  if (!character || state.unlockedCharacters.includes(characterId)) return state
+  if (!hasInputs(state.inventory, offerings)) return state
+
+  const offeringPoints = Object.entries(offerings).reduce((sum, [key, amount]) => {
+    const recipe = recipes.find((item) => item.output === key)
+    return sum + (recipe?.treatPoints ?? 0) * (amount ?? 0)
+  }, 0)
+  if (character.points > 0 && offeringPoints < character.points) return state
+
+  const inventory = spendInputs(state.inventory, offerings)
+
+  return {
+    ...state,
+    inventory,
+    ingredients: syncLegacyIngredients(inventory),
+    bobaCups: Math.max(0, state.bobaCups - (offerings.strawberryBoba ?? 0)),
+    eggTarts: Math.max(0, state.eggTarts - (offerings.eggTart ?? 0)),
+    strawberryCakes: Math.max(0, state.strawberryCakes - (offerings.strawberryCake ?? 0)),
+    unlockedCharacters: Array.from(new Set([...state.unlockedCharacters, characterId])),
+    partnerPowers: {
+      ...state.partnerPowers,
+      ...(typeof partnerPower === 'number' ? { [characterId]: partnerPower } : {}),
+    },
+  }
+}
