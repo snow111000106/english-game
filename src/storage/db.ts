@@ -172,6 +172,13 @@ const migrateGameState = (parsed: Partial<GameState>): GameState => {
       lotteryClaimedCount: mission.lotteryClaimedCount ?? (mission.lotteryClaimed ? 1 : 0),
     })),
     results: parsed.results ?? [],
+    chineseTasks: parsed.chineseTasks ?? [],
+    chineseResults: parsed.chineseResults ?? [],
+    speechSettings: {
+      englishRate: typeof parsed.speechSettings?.englishRate === 'number' ? parsed.speechSettings.englishRate : initial.speechSettings.englishRate,
+      chineseRate: typeof parsed.speechSettings?.chineseRate === 'number' ? parsed.speechSettings.chineseRate : initial.speechSettings.chineseRate,
+      pinyinRate: typeof parsed.speechSettings?.pinyinRate === 'number' ? parsed.speechSettings.pinyinRate : initial.speechSettings.pinyinRate,
+    },
     inventory,
     ingredients: syncLegacyIngredients(inventory),
     gardenPlots: migratedGardenPlots,
@@ -179,12 +186,17 @@ const migrateGameState = (parsed: Partial<GameState>): GameState => {
     treatPoints: parsed.treatPoints ?? parsed.bobaCups ?? 0,
     eggTarts: parsed.eggTarts ?? 0,
     bobaCups: parsed.bobaCups ?? 0,
+    strawberryCakes: parsed.strawberryCakes ?? 0,
     unlockedCharacters: migrateUnlockedCharacters(parsed.unlockedCharacters),
+    partnerPowers: parsed.partnerPowers ?? {},
     customCurriculum: parsed.customCurriculum ?? [],
     learnerProfile: {
       ...initial.learnerProfile,
       ...(parsed.learnerProfile ?? {}),
     },
+    cards: parsed.cards ?? [],
+    cardDrawHistory: parsed.cardDrawHistory ?? [],
+    worldAdventureRuns: parsed.worldAdventureRuns ?? {},
   }
 
   return merged

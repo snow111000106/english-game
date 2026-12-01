@@ -22,6 +22,7 @@ export const updateMastery = (
   return {
     ...mastery,
     [result.itemId]: {
+      ...previous,
       itemId: result.itemId,
       attempts,
       averageStars,

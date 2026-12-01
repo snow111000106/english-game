@@ -8,22 +8,22 @@ export const todayKey = (date = new Date()) => date.toISOString().slice(0, 10)
 const daySeed = (date: string) =>
   date.split('').reduce((sum, char, index) => sum + char.charCodeAt(0) * (index + 3), 17)
 
-const seededSort = <T extends { id: string }>(items: T[], date: string) => {
-  const seed = daySeed(date)
-  return [...items].sort((a, b) => {
-    const left = hash(`${a.id}-${seed}`)
-    const right = hash(`${b.id}-${seed}`)
-    return left - right
-  })
-}
-
-const hash = (text: string) => {
-  let value = 0
+// 将字符串混合到种子上：每一步都做额外的位扩散，避免前缀字符占主导而压制后缀种子。
+// 解决旧实现里「日期作为后缀时排序几乎不变」导致每日单词重复的问题。
+const mixHash = (text: string, seed: number) => {
+  let value = seed
   for (let index = 0; index < text.length; index += 1) {
     value = (value << 5) - value + text.charCodeAt(index)
     value |= 0
+    value ^= value >>> 13
   }
   return Math.abs(value)
+}
+
+// seededSort 用「date 作为前缀种子 + id」的混合哈希，保证不同日期得到不同顺序。
+const seededSort = <T extends { id: string }>(items: T[], date: string) => {
+  const seed = daySeed(date)
+  return [...items].sort((a, b) => mixHash(a.id, seed) - mixHash(b.id, seed))
 }
 
 const unique = <T>(items: T[]) => Array.from(new Set(items))
@@ -194,6 +194,13 @@ export const createInitialRewards = () =>
 export const createInitialState = (): GameState => ({
   missions: [],
   results: [],
+  chineseTasks: [],
+  chineseResults: [],
+  speechSettings: {
+    englishRate: 0.82,
+    chineseRate: 0.92,
+    pinyinRate: 0.62,
+  },
   mastery: {},
   rewards: createInitialRewards(),
   ingredients: {
@@ -208,7 +215,9 @@ export const createInitialState = (): GameState => ({
   treatPoints: 0,
   eggTarts: 0,
   bobaCups: 0,
+  strawberryCakes: 0,
   unlockedCharacters: ['round-hero'],
+  partnerPowers: {},
   customCurriculum: [],
   learnerProfile: {
     age: 6,
@@ -218,6 +227,9 @@ export const createInitialState = (): GameState => ({
   streak: 0,
   totalStars: 0,
   starBank: 0,
+  cards: [],
+  cardDrawHistory: [],
+  worldAdventureRuns: {},
 })
 
 export const generateDailyMission = (state: GameState, date = todayKey()): DailyMission => {

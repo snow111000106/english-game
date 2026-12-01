@@ -1,0 +1,272 @@
+{
+  "missions": [
+    {
+      "date": "2026-07-01",
+      "tasks": [
+        {
+          "id": "2026-07-01-cat-listen",
+          "itemId": "cat",
+          "skill": "listen",
+          "completed": true,
+          "stars": 3
+        },
+        {
+          "id": "2026-07-01-hand-spell",
+          "itemId": "hand",
+          "skill": "spell",
+          "completed": true,
+          "stars": 3
+        },
+        {
+          "id": "2026-07-01-tree-speak",
+          "itemId": "tree",
+          "skill": "speak",
+          "completed": true,
+          "stars": 1
+        },
+        {
+          "id": "2026-07-01-doll-listen",
+          "itemId": "doll",
+          "skill": "listen",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-ruler-speak",
+          "itemId": "ruler",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-eraser-speak",
+          "itemId": "eraser",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-hungry-speak",
+          "itemId": "hungry",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-car-speak",
+          "itemId": "car",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-student-speak",
+          "itemId": "student",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        },
+        {
+          "id": "2026-07-01-banana-speak",
+          "itemId": "banana",
+          "skill": "speak",
+          "completed": false,
+          "stars": 0
+        }
+      ],
+      "completed": false,
+      "rewardId": "strawberry-seed",
+      "lotteryClaimed": false,
+      "lotteryClaimedCount": 0
+    }
+  ],
+  "results": [
+    {
+      "id": "result-1782915291723-2cf4281c1459d8",
+      "itemId": "cat",
+      "skill": "listen",
+      "source": "daily",
+      "target": "cat",
+      "heardText": "选图 1 次",
+      "stars": 3,
+      "score": 100,
+      "createdAt": "2026-07-01T14:14:51.723Z"
+    },
+    {
+      "id": "result-1782915598442-d65b4f4bcda7e8",
+      "itemId": "hand",
+      "skill": "spell",
+      "source": "daily",
+      "target": "hand",
+      "heardText": "hand",
+      "stars": 3,
+      "score": 100,
+      "createdAt": "2026-07-01T14:19:58.442Z"
+    },
+    {
+      "id": "result-1782915618942-235a993e25459",
+      "itemId": "tree",
+      "skill": "speak",
+      "source": "daily",
+      "target": "tree",
+      "heardText": "play play",
+      "stars": 1,
+      "score": 11,
+      "createdAt": "2026-07-01T14:20:18.942Z"
+    },
+    {
+      "id": "result-1782915626953-f7e86b66ac214",
+      "itemId": "tree",
+      "skill": "speak",
+      "source": "daily",
+      "target": "tree",
+      "heardText": "play play",
+      "stars": 1,
+      "score": 9,
+      "createdAt": "2026-07-01T14:20:26.953Z"
+    }
+  ],
+  "mastery": {
+    "cat": {
+      "itemId": "cat",
+      "attempts": 1,
+      "averageStars": 3,
+      "lastStars": 3,
+      "lastPracticedAt": "2026-07-01T14:14:51.723Z"
+    },
+    "hand": {
+      "itemId": "hand",
+      "attempts": 1,
+      "averageStars": 3,
+      "lastStars": 3,
+      "lastPracticedAt": "2026-07-01T14:19:58.442Z"
+    },
+    "tree": {
+      "itemId": "tree",
+      "attempts": 2,
+      "averageStars": 1,
+      "lastStars": 1,
+      "lastPracticedAt": "2026-07-01T14:20:26.953Z"
+    }
+  },
+  "rewards": {
+    "strawberry-seed": {
+      "id": "strawberry-seed",
+      "kind": "seed",
+      "name": "草莓种子",
+      "emoji": "🌱",
+      "description": "种到花园里，明天会更甜。",
+      "owned": 0
+    },
+    "strawberry-boba": {
+      "id": "strawberry-boba",
+      "kind": "drink",
+      "name": "草莓啵啵",
+      "emoji": "🧋",
+      "description": "给伙伴补充快乐能量。",
+      "owned": 0
+    }
+  },
+  "ingredients": {
+    "strawberry": 0,
+    "pearl": 0,
+    "tea": 0,
+    "milk": 0
+  },
+  "inventory": {
+    "sunlight": 0,
+    "raindrop": 0,
+    "chickenFeed": 0,
+    "strawberrySeed": 0,
+    "wheatSeed": 0,
+    "teaLeafSeed": 0,
+    "chicken": 0,
+    "strawberry": 0,
+    "wheat": 0,
+    "teaLeaf": 1,
+    "flour": 0,
+    "egg": 2,
+    "pearl": 0,
+    "tea": 0,
+    "milk": 0,
+    "strawberryBoba": 0,
+    "eggTart": 0
+  },
+  "gardenPlots": [
+    {
+      "id": "plot-1",
+      "kind": "empty",
+      "ready": false,
+      "sunlight": 0,
+      "raindrop": 0,
+      "fed": 0,
+      "chickens": 0,
+      "chickenEggs": []
+    },
+    {
+      "id": "plot-2",
+      "kind": "empty",
+      "ready": false,
+      "sunlight": 0,
+      "raindrop": 0,
+      "fed": 0,
+      "chickens": 0,
+      "chickenEggs": []
+    },
+    {
+      "id": "plot-3",
+      "kind": "wheat",
+      "ready": false,
+      "sunlight": 0,
+      "raindrop": 0,
+      "fed": 0,
+      "chickens": 0,
+      "chickenEggs": []
+    },
+    {
+      "id": "plot-4",
+      "kind": "strawberry",
+      "ready": false,
+      "sunlight": 0,
+      "raindrop": 0,
+      "fed": 0,
+      "chickens": 0,
+      "chickenEggs": []
+    },
+    {
+      "id": "plot-5",
+      "kind": "chicken",
+      "ready": false,
+      "sunlight": 0,
+      "raindrop": 0,
+      "fed": 0,
+      "chickens": 1,
+      "chickenEggs": [
+        2
+      ]
+    }
+  ],
+  "lotteryHistory": [],
+  "treatPoints": 0,
+  "eggTarts": 0,
+  "bobaCups": 0,
+  "unlockedCharacters": [
+    "round-hero"
+  ],
+  "customCurriculum": [],
+  "learnerProfile": {
+    "age": 6,
+    "level": "pre-a1",
+    "focusThemes": [
+      "greetings",
+      "food",
+      "animals",
+      "colors",
+      "numbers"
+    ]
+  },
+  "streak": 0,
+  "totalStars": 7,
+  "starBank": 4,
+  "lastVisitDate": "2026-07-01"
+}
