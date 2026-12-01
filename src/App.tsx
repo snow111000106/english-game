@@ -103,37 +103,34 @@ type PracticeFeedback = { id: string; stars: number; score: number; transcript?:
 type ChineseFeedback = { id: string; stars: number; score: number; message: string; input: string; answer: string } | null
 type MathFeedback = { id: string; stars: number; score: number; message: string; selectedChoice: string; answer: string } | null
 
-const mathCoreTopics: MathTopic[] = ['addition', 'subtraction', 'multiplication', 'division']
-const mathLogicTopics: MathTopic[] = [
-  'logic-pattern',
-  'logic-compare',
-  'logic-classify',
-  'logic-order',
-  'logic-reasoning',
-  'spatial-direction',
-  'spatial-mirror',
-  'spatial-shape',
-  'spatial-position',
-  'spatial-path',
+const newlyAddedMathTopics: MathTopic[] = [
+  'spatial-cube-fold',
+  'spatial-cube-count',
+  'spatial-cube-projection',
+  'spatial-paper-fold',
 ]
 
-const buildDailyMathQuestions = (date: string) => {
-  const pickByTopic = (topic: MathTopic, count: number) => getMathQuestionsByTopic(topic)
-    .slice()
-    .sort((left, right) => simpleHash(`${date}-${topic}-${left.id}`) - simpleHash(`${date}-${topic}-${right.id}`))
-    .slice(0, count)
-
-  const coreQuestions = mathCoreTopics.flatMap((topic) => pickByTopic(topic, 3))
-  const logicPool = mathLogicTopics.flatMap((topic) => pickByTopic(topic, 1))
-    .sort((left, right) => simpleHash(`${date}-logic-${left.id}`) - simpleHash(`${date}-logic-${right.id}`))
-
-  const selected = [...coreQuestions, ...logicPool.slice(0, 3)]
-  return selected.sort((left, right) => simpleHash(`${date}-math-order-${left.id}`) - simpleHash(`${date}-math-order-${right.id}`))
-}
+const buildDailyMathQuestions = (date: string) => newlyAddedMathTopics
+  .map((topic) => {
+    const [question] = getMathQuestionsByTopic(topic)
+      .slice()
+      .sort((left, right) => simpleHash(`${date}-${topic}-${left.id}`) - simpleHash(`${date}-${topic}-${right.id}`))
+    if (!question) throw new Error(`No daily math questions configured for topic "${topic}".`)
+    return question
+  })
+  .sort((left, right) => simpleHash(`${date}-math-order-${left.id}`) - simpleHash(`${date}-math-order-${right.id}`))
 
 const isSpatialQuestion = (question: MathQuestion) => question.topic.startsWith('spatial-')
 
 const getMathPromptForSpeech = (question: MathQuestion) => {
+  if (question.tableRows) {
+    const spokenRows = question.tableRows.map(([expression, result]) => {
+      const spokenExpression = expression.replace(/×/g, '乘以')
+      return `${spokenExpression}等于${result === '?' ? '多少呢？' : result}`
+    })
+    return `${question.prompt}。${spokenRows.join('；')}`
+  }
+
   if (!isSpatialQuestion(question)) {
     return question.prompt
       .replace(/\+/g, ' 加 ')
@@ -288,6 +285,7 @@ function App() {
   const [selectedChineseMatchImageId, setSelectedChineseMatchImageId] = useState<string | null>(null)
   const [chineseMatchPairs, setChineseMatchPairs] = useState<Record<string, string>>({})
   const [selectedMathQuestionId, setSelectedMathQuestionId] = useState<string | null>(null)
+  const [selectedMathChoices, setSelectedMathChoices] = useState<string[]>([])
   const [mathFeedback, setMathFeedback] = useState<MathFeedback>(null)
   const [mathCompletedIds, setMathCompletedIds] = useState<string[]>([])
   const [mathStars, setMathStars] = useState<Record<string, number>>({})
@@ -528,6 +526,7 @@ function App() {
     setListening(false)
     setPracticeSubject(subject)
     if (subject === 'math') {
+      setSelectedMathChoices([])
       setMathFeedback(null)
     }
   }
@@ -540,6 +539,7 @@ function App() {
   }
 
   const resetMathPracticeUi = () => {
+    setSelectedMathChoices([])
     setMathFeedback(null)
     setListening(false)
   }
@@ -1149,8 +1149,10 @@ function App() {
     setFeedback('')
   }
 
-  const handleMathChoice = (question: MathQuestion, choice: string) => {
-    const isCorrect = choice === question.answer
+  const submitMathAnswer = (question: MathQuestion, selectedChoices: string[]) => {
+    const correctChoices = question.answers ?? [question.answer]
+    const isCorrect = selectedChoices.length === correctChoices.length
+      && correctChoices.every((choice) => selectedChoices.includes(choice))
     const alreadyCompletedToday = mathCompletedIds.includes(question.id)
     const stars = isCorrect ? 1 : 0
     const score = isCorrect ? 100 : 0
@@ -1167,8 +1169,8 @@ function App() {
       stars,
       score,
       message: isCorrect ? '好棒呀！' : '再想想呀。',
-      selectedChoice: choice,
-      answer: question.answer,
+      selectedChoice: selectedChoices.join('、'),
+      answer: correctChoices.join('、'),
     })
 
     setState((current) => ({
@@ -1188,6 +1190,24 @@ function App() {
         ? (earnedStars > 0 ? `回答正确，获得 ${earnedStars} 颗星。` : '回答正确，但这题今天已经做过了，没有新增星星。')
         : '答错了，没有获得星星，再想想呀。',
     )
+  }
+
+  const handleMathChoice = (question: MathQuestion, choice: string) => {
+    if (question.answers) {
+        if (mathFeedback) return
+        setSelectedMathChoices((current) => current.includes(choice)
+          ? current.filter((selected) => selected !== choice)
+          : [...current, choice])
+        setFeedback('')
+        return
+    }
+
+    submitMathAnswer(question, [choice])
+  }
+
+  const handleSubmitMathChoices = (question: MathQuestion) => {
+    if (!question.answers || selectedMathChoices.length !== question.answers.length) return
+    submitMathAnswer(question, selectedMathChoices)
   }
 
   const moveToNextMathQuestion = () => {
@@ -1774,7 +1794,7 @@ function App() {
           <div>
             <p className="eyebrow">练习中心</p>
             <h2>选择今天要练习的内容</h2>
-            <p className="soft-text">英语、中文以及以后加入的数学都会放在这里；各科题单分开，星星奖励共享。</p>
+            <p className="soft-text">英语、中文和数学各有独立题单，星星奖励共享。</p>
           </div>
           <div className="practice-subject-tabs" role="tablist" aria-label="练习分类">
             <button
@@ -2168,12 +2188,24 @@ function App() {
                   <strong>{mathCompletedCount}/{todayMathQuestions.length} 已完成</strong>
                 </div>
                 <progress className="progress-wrap practice-progress" max="100" value={mathProgress} aria-label={`数学练习进度 ${mathProgress}%`} />
-                <p className="soft-text math-daily-hint">每天随机 15 题，包含加、减、乘、除和逻辑题。</p>
-                <div className={`math-question-stage${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-question-stage' : ''}`}>
-                  {!activeMathQuestion.topic.startsWith('spatial-') && <div className="math-question-badge">{activeMathQuestion.emoji}</div>}
-                  <div className={activeMathQuestion.topic.startsWith('spatial-') ? 'spatial-question-content' : ''}>
+                <p className="soft-text math-daily-hint">今天新增的 4 种题型各练习 1 道。</p>
+                <div className={`math-question-stage${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-question-stage' : ''}${activeMathQuestion.tableRows ? ' math-pattern-stage' : ''}`}>
+                  {!activeMathQuestion.topic.startsWith('spatial-') && !activeMathQuestion.tableRows && <div className="math-question-badge">{activeMathQuestion.emoji}</div>}
+                  <div className={activeMathQuestion.topic.startsWith('spatial-') ? 'spatial-question-content' : activeMathQuestion.tableRows ? 'math-pattern-content' : ''}>
                     <p className="eyebrow">{mathTopicLabels[activeMathQuestion.topic]} · 难度 {activeMathQuestion.difficulty}</p>
                     <h2 className={`math-question-title${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-question-title' : ''}`}>{activeMathQuestion.prompt}</h2>
+                    {activeMathQuestion.tableRows && (
+                      <table className="math-pattern-table" aria-label="乘法规律表">
+                        <tbody>
+                          {activeMathQuestion.tableRows.map(([expression, result], index) => (
+                            <tr key={`${activeMathQuestion.id}-${index}`}>
+                              <th scope="row">{expression}</th>
+                              <td className={result === '?' ? 'missing' : ''}>{result}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
                     {activeMathQuestion.topic.startsWith('spatial-') && spatialQuestionVisuals[activeMathQuestion.id]?.promptSvg && (
                       <div className="spatial-visual-card">
                         <p className="soft-text spatial-visual-label">{spatialQuestionVisuals[activeMathQuestion.id]?.promptLabel}</p>
@@ -2184,7 +2216,7 @@ function App() {
                         />
                       </div>
                     )}
-                    <p className="soft-text">请选择最合适的答案。</p>
+                    <p className="soft-text">{activeMathQuestion.answers ? `请选择全部正确的投影图（共 ${activeMathQuestion.answers.length} 项）。` : '请选择最合适的答案。'}</p>
                     {(
                       <button
                         type="button"
@@ -2199,12 +2231,17 @@ function App() {
                 </div>
                 <div className="math-choice-grid">
                   {activeMathQuestion.choices.map((choice) => {
-                    const isSelected = mathFeedback?.selectedChoice === choice
-                    const isCorrect = Boolean(mathFeedback && mathFeedback.stars > 0 && mathFeedback.answer === choice)
+                    const isSelected = activeMathQuestion.answers
+                      ? selectedMathChoices.includes(choice)
+                      : mathFeedback?.selectedChoice === choice
+                    const isAnswer = (activeMathQuestion.answers ?? [activeMathQuestion.answer]).includes(choice)
+                    const isCorrect = Boolean(mathFeedback && mathFeedback.stars > 0 && isAnswer)
                     return (
                       <button
                         key={choice}
                         type="button"
+                        aria-pressed={activeMathQuestion.answers ? isSelected : undefined}
+                        disabled={Boolean(activeMathQuestion.answers && mathFeedback)}
                         className={`math-choice-button${isSelected ? ' selected' : ''}${mathFeedback && isCorrect ? ' correct' : ''}${activeMathQuestion.topic.startsWith('spatial-') ? ' spatial-choice-button' : ''}`}
                         onClick={() => handleMathChoice(activeMathQuestion, choice)}
                       >
@@ -2224,6 +2261,19 @@ function App() {
                     )
                   })}
                 </div>
+                {activeMathQuestion.answers && (
+                  <div className="math-multi-select-controls">
+                    <small>已选 {selectedMathChoices.length} / {activeMathQuestion.answers.length}</small>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={selectedMathChoices.length !== activeMathQuestion.answers.length || Boolean(mathFeedback)}
+                      onClick={() => handleSubmitMathChoices(activeMathQuestion)}
+                    >
+                      确认答案
+                    </button>
+                  </div>
+                )}
                 {mathFeedback && (
                   <div className="practice-result math-result" aria-live="polite">
                     <div className="result-stars">

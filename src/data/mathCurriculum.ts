@@ -6,6 +6,10 @@ export type MathTopic =
   | 'spatial-direction'
   | 'spatial-mirror'
   | 'spatial-shape'
+  | 'spatial-cube-fold'
+  | 'spatial-cube-count'
+  | 'spatial-cube-projection'
+  | 'spatial-paper-fold'
   | 'spatial-position'
   | 'spatial-path'
   | 'logic-pattern'
@@ -19,12 +23,14 @@ export interface MathQuestion {
   topic: MathTopic
   prompt: string
   answer: string
+  answers?: string[]
   choices: string[]
   explanation: string
   difficulty: 1 | 2 | 3
   ageRange: [number, number]
   tags: string[]
   emoji: string
+  tableRows?: Array<[string, string]>
 }
 
 export type SpatialVisualKind = 'direction' | 'mirror' | 'shape' | 'position' | 'path'
@@ -46,6 +52,7 @@ const createQuestion = (
   difficulty: 1 | 2 | 3,
   emoji: string,
   tags: string[],
+  tableRows?: Array<[string, string]>,
 ): MathQuestion => ({
   id,
   topic,
@@ -57,6 +64,571 @@ const createQuestion = (
   ageRange: [5, 7],
   tags,
   emoji,
+  ...(tableRows ? { tableRows } : {}),
+})
+
+type CubeVector = [number, number, number]
+type CubeFaceOrientation = { right: CubeVector; down: CubeVector; normal: CubeVector }
+type CubeFace = CubeFaceOrientation & { column: number; row: number; mark: number }
+type CubeOption = { top: CubeFace; front: CubeFace; right: CubeFace }
+type CubeNetConfig = { id: string; positions: [number, number][]; answerIndex: number }
+
+const cubeNetConfigs: CubeNetConfig[] = [
+  { id: 'spatial-cube-001', positions: [[0, 0], [0, 1], [1, 1], [2, 1], [3, 1], [0, 2]], answerIndex: 0 },
+  { id: 'spatial-cube-002', positions: [[0, 0], [0, 1], [0, 2], [1, 2], [1, 3], [1, 4]], answerIndex: 1 },
+  { id: 'spatial-cube-003', positions: [[0, 0], [0, 1], [1, 1], [2, 1], [1, 2], [1, 3]], answerIndex: 2 },
+  { id: 'spatial-cube-004', positions: [[0, 0], [0, 1], [1, 1], [1, 2], [2, 2], [1, 3]], answerIndex: 3 },
+]
+
+const addCubeVectors = (left: CubeVector, right: CubeVector): CubeVector => [
+  left[0] + right[0],
+  left[1] + right[1],
+  left[2] + right[2],
+]
+
+const negateCubeVector = (vector: CubeVector): CubeVector => [-vector[0], -vector[1], -vector[2]]
+
+const crossCubeVectors = (left: CubeVector, right: CubeVector): CubeVector => [
+  left[1] * right[2] - left[2] * right[1],
+  left[2] * right[0] - left[0] * right[2],
+  left[0] * right[1] - left[1] * right[0],
+]
+
+const sameCubeVector = (left: CubeVector, right: CubeVector) => (
+  left[0] === right[0] && left[1] === right[1] && left[2] === right[2]
+)
+
+const cubeFaceKey = (column: number, row: number) => `${column},${row}`
+
+const foldCubeNet = (positions: [number, number][]): CubeFace[] => {
+  const keys = new Set(positions.map(([column, row]) => cubeFaceKey(column, row)))
+  if (keys.size !== 6) throw new Error('A cube net must contain six unique faces.')
+
+  const orientations = new Map<string, CubeFaceOrientation>()
+  const root = positions[0]
+  if (!root) throw new Error('A cube net must not be empty.')
+  orientations.set(cubeFaceKey(root[0], root[1]), {
+    right: [1, 0, 0],
+    down: [0, 1, 0],
+    normal: [0, 0, 1],
+  })
+
+  const queue: [number, number][] = [root]
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const position = queue[cursor]
+    if (!position) continue
+    const [column, row] = position
+    const orientation = orientations.get(cubeFaceKey(column, row))
+    if (!orientation) throw new Error('Cube net folding lost a face orientation.')
+    const { right, down, normal } = orientation
+    const neighbors: Array<{ dx: number; dy: number; orientation: CubeFaceOrientation }> = [
+      { dx: 1, dy: 0, orientation: { right: negateCubeVector(normal), down, normal: right } },
+      { dx: -1, dy: 0, orientation: { right: normal, down, normal: negateCubeVector(right) } },
+      { dx: 0, dy: 1, orientation: { right, down: negateCubeVector(normal), normal: down } },
+      { dx: 0, dy: -1, orientation: { right, down: normal, normal: negateCubeVector(down) } },
+    ]
+
+    for (const neighbor of neighbors) {
+      const nextColumn = column + neighbor.dx
+      const nextRow = row + neighbor.dy
+      const key = cubeFaceKey(nextColumn, nextRow)
+      if (!keys.has(key)) continue
+      const existing = orientations.get(key)
+      if (existing) {
+        if (
+          !sameCubeVector(existing.right, neighbor.orientation.right)
+          || !sameCubeVector(existing.down, neighbor.orientation.down)
+          || !sameCubeVector(existing.normal, neighbor.orientation.normal)
+        ) {
+          throw new Error('Cube net folds inconsistently.')
+        }
+      } else {
+        orientations.set(key, neighbor.orientation)
+        queue.push([nextColumn, nextRow])
+      }
+    }
+  }
+
+  const faces = positions.map(([column, row], mark) => {
+    const orientation = orientations.get(cubeFaceKey(column, row))
+    if (!orientation) throw new Error('Cube net must be connected.')
+    return { column, row, mark, ...orientation }
+  })
+  if (new Set(faces.map((face) => face.normal.join(','))).size !== 6) {
+    throw new Error('Cube net must fold to six distinct cube faces.')
+  }
+  return faces
+}
+
+const cubeAxisDirections: CubeVector[] = [
+  [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+]
+
+const cubeRotations = cubeAxisDirections.flatMap((xAxis) => cubeAxisDirections
+  .filter((yAxis) => xAxis[0] * yAxis[0] + xAxis[1] * yAxis[1] + xAxis[2] * yAxis[2] === 0)
+  .map((yAxis) => {
+    const zAxis = crossCubeVectors(xAxis, yAxis)
+    return (vector: CubeVector): CubeVector => addCubeVectors(
+      addCubeVectors(
+        [xAxis[0] * vector[0], yAxis[0] * vector[1], zAxis[0] * vector[2]],
+        [xAxis[1] * vector[0], yAxis[1] * vector[1], zAxis[1] * vector[2]],
+      ),
+      [xAxis[2] * vector[0], yAxis[2] * vector[1], zAxis[2] * vector[2]],
+    )
+  }))
+
+const getFaceAtCubeDirection = (
+  faces: CubeFace[],
+  rotate: (vector: CubeVector) => CubeVector,
+  direction: CubeVector,
+) => {
+  const face = faces.find((candidate) => sameCubeVector(rotate(candidate.normal), direction))
+  if (!face) throw new Error('Could not find a face for a cube direction.')
+  return face
+}
+
+const createCubeOption = (faces: CubeFace[], rotate: (vector: CubeVector) => CubeVector): CubeOption => ({
+  top: getFaceAtCubeDirection(faces, rotate, [0, 0, 1]),
+  front: getFaceAtCubeDirection(faces, rotate, [0, 1, 0]),
+  right: getFaceAtCubeDirection(faces, rotate, [1, 0, 0]),
+})
+
+const createImpossibleCubeOptions = (faces: CubeFace[]): CubeOption[] => cubeAxisDirections
+  .filter((direction) => direction[0] + direction[1] + direction[2] === 1)
+  .map((axis, axisIndex) => {
+    const oppositeFaces = faces.filter((face) => (
+      sameCubeVector(face.normal, axis) || sameCubeVector(face.normal, negateCubeVector(axis))
+    ))
+    const extraAxis = cubeAxisDirections.filter((direction) => (
+      direction[0] + direction[1] + direction[2] === 1
+    ))[(axisIndex + 1) % 3]
+    if (oppositeFaces.length !== 2 || !extraAxis) throw new Error('Could not create cube-fold distractors.')
+    const extraFace = faces.find((face) => sameCubeVector(face.normal, extraAxis))
+    if (!extraFace) throw new Error('Could not find a distractor face.')
+    const firstOppositeFace = oppositeFaces[0]
+    const secondOppositeFace = oppositeFaces[1]
+    if (!firstOppositeFace || !secondOppositeFace) throw new Error('Cube-fold distractor is incomplete.')
+    return { top: firstOppositeFace, front: secondOppositeFace, right: extraFace }
+  })
+
+const cubeMarkColors = ['#d85a50', '#4679b8', '#e3a32f', '#55976c', '#8a62ae', '#27969a']
+
+const createCubeMarkSvg = (mark: number, centerX: number, centerY: number, size: number) => {
+  const color = cubeMarkColors[mark] ?? '#526b91'
+  const points = Array.from({ length: 8 }, (_, index) => {
+    const angle = -Math.PI / 2 + index * Math.PI / 4
+    const radius = index % 2 === 0 ? size : size * 0.42
+    return `${centerX + Math.cos(angle) * radius},${centerY + Math.sin(angle) * radius}`
+  }).join(' ')
+
+  switch (mark) {
+    case 0:
+      return `<circle cx="${centerX}" cy="${centerY}" r="${size}" fill="${color}"/>`
+    case 1:
+      return `<circle cx="${centerX}" cy="${centerY}" r="${size * 0.78}" fill="none" stroke="${color}" stroke-width="3"/>`
+    case 2:
+      return `<polygon points="${centerX},${centerY - size} ${centerX + size},${centerY} ${centerX},${centerY + size} ${centerX - size},${centerY}" fill="${color}"/>`
+    case 3:
+      return `<polygon points="${centerX},${centerY - size} ${centerX + size},${centerY} ${centerX},${centerY + size} ${centerX - size},${centerY}" fill="none" stroke="${color}" stroke-width="2.5"/>`
+    case 4:
+      return `<polygon points="${points}" fill="${color}"/>`
+    default:
+      return `<path d="M${centerX - size / 3} ${centerY - size}h${2 * size / 3}v${2 * size / 3}h${size / 3}v${2 * size / 3}h-${size / 3}v${size / 3}h-${2 * size / 3}v-${size / 3}h-${size / 3}v-${2 * size / 3}h${size / 3}z" fill="${color}"/>`
+  }
+}
+
+const createCubeNetSvg = (faces: CubeFace[]) => {
+  const faceSize = 52
+  const minColumn = Math.min(...faces.map((face) => face.column))
+  const maxColumn = Math.max(...faces.map((face) => face.column))
+  const minRow = Math.min(...faces.map((face) => face.row))
+  const maxRow = Math.max(...faces.map((face) => face.row))
+  const width = (maxColumn - minColumn + 1) * faceSize
+  const height = (maxRow - minRow + 1) * faceSize
+  const squares = faces.map((face) => {
+    const x = (face.column - minColumn) * faceSize
+    const y = (face.row - minRow) * faceSize
+    return `<rect x="${x}" y="${y}" width="${faceSize}" height="${faceSize}" fill="#f8dddd" stroke="#ad7777" stroke-width="2"/>${createCubeMarkSvg(face.mark, x + faceSize / 2, y + faceSize / 2, 10)}`
+  }).join('')
+  return `<svg viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">${squares}</svg>`
+}
+
+const createCubeOptionSvg = ({ top, front, right }: CubeOption) => (
+  `<svg viewBox="0 0 130 120" xmlns="http://www.w3.org/2000/svg"><polygon points="25,34 65,54 65,104 25,84" fill="#f1c7c7" stroke="#9e7070" stroke-width="2"/><polygon points="65,54 105,34 105,84 65,104" fill="#f6dddd" stroke="#9e7070" stroke-width="2"/><polygon points="65,14 105,34 65,54 25,34" fill="#fff0f0" stroke="#9e7070" stroke-width="2"/>${createCubeMarkSvg(front.mark, 45, 69, 7)}${createCubeMarkSvg(right.mark, 85, 69, 7)}${createCubeMarkSvg(top.mark, 65, 34, 7)}</svg>`
+)
+
+const cubeFoldQuestions = cubeNetConfigs.map(({ id, positions, answerIndex }, questionIndex) => {
+  const faces = foldCubeNet(positions)
+  const correctOption = createCubeOption(faces, cubeRotations[(questionIndex * 5 + 2) % cubeRotations.length] ?? cubeRotations[0]!)
+  const distractors = createImpossibleCubeOptions(faces)
+  const options: CubeOption[] = []
+  let distractorIndex = 0
+  for (let index = 0; index < 4; index += 1) {
+    if (index === answerIndex) {
+      options.push(correctOption)
+    } else {
+      const distractor = distractors[distractorIndex]
+      if (!distractor) throw new Error('Cube-fold question requires three distractors.')
+      options.push(distractor)
+      distractorIndex += 1
+    }
+  }
+
+  const answer = String.fromCharCode(65 + answerIndex)
+  const question = createQuestion(
+    id,
+    'spatial-cube-fold',
+    '观察正方体展开图，选出能由它折成的立方体。',
+    answer,
+    ['A', 'B', 'C', 'D'],
+    `选项 ${answer} 符合展开图折叠后的面关系；其他选项都把一对相对的面放在了相邻位置。`,
+    2,
+    '🧊',
+    ['spatial', 'cube-fold', 'net', 'rotation'],
+  )
+  const choiceSvgs = options.reduce<Record<string, string>>((result, option, index) => {
+    result[String.fromCharCode(65 + index)] = createCubeOptionSvg(option)
+    return result
+  }, {})
+  const visual: SpatialVisual = {
+    kind: 'shape',
+    promptLabel: '观察展开图上各图案的位置，想象沿边折叠后的正方体。',
+    promptSvg: createCubeNetSvg(faces),
+    choiceSvgs,
+  }
+
+  return { question, visual }
+})
+
+type CubeStackConfig = { id: string; heightMap: number[][]; answerIndex: number }
+
+const cubeStackConfigs: CubeStackConfig[] = [
+  { id: 'spatial-cube-count-001', heightMap: [[1, 1, 1], [0, 1, 0]], answerIndex: 0 },
+  { id: 'spatial-cube-count-002', heightMap: [[2, 1], [1, 1]], answerIndex: 1 },
+  { id: 'spatial-cube-count-003', heightMap: [[2, 1, 0], [1, 1, 0]], answerIndex: 2 },
+  { id: 'spatial-cube-count-004', heightMap: [[1, 2], [1, 0]], answerIndex: 3 },
+  { id: 'spatial-cube-count-005', heightMap: [[2, 1, 2], [1, 0, 0]], answerIndex: 0 },
+  { id: 'spatial-cube-count-006', heightMap: [[1, 2, 1], [1, 0, 0]], answerIndex: 1 },
+  { id: 'spatial-cube-count-007', heightMap: [[1, 1, 0], [2, 0, 0], [1, 0, 0]], answerIndex: 2 },
+  { id: 'spatial-cube-count-008', heightMap: [[1, 2, 1], [1, 1, 0]], answerIndex: 3 },
+]
+
+const cubeStackPalettes = {
+  yellow: { top: '#f3ed38', left: '#c6bd05', right: '#ded525', edge: '#716d18' },
+  blue: { top: '#dceaff', left: '#86b4e8', right: '#b6d5f5', edge: '#526b91' },
+}
+
+type CubeStackPalette = typeof cubeStackPalettes[keyof typeof cubeStackPalettes]
+
+const createCubeStackSvg = (heightMap: number[][], palette: CubeStackPalette = cubeStackPalettes.yellow) => {
+  const stepX = 30
+  const stepY = 15
+  const cubeHeight = 30
+  const margin = 12
+  const blocks = heightMap.flatMap((row, rowIndex) => row.flatMap((height, column) => (
+    Array.from({ length: height }, (_, level) => ({ column, row: rowIndex, level }))
+  )))
+  const minX = Math.min(...blocks.map(({ column, row }) => (column - row) * stepX - stepX))
+  const maxX = Math.max(...blocks.map(({ column, row }) => (column - row) * stepX + stepX))
+  const minY = Math.min(...blocks.map(({ column, row, level }) => (
+    (column + row) * stepY - (level + 1) * cubeHeight
+  )))
+  const maxY = Math.max(...blocks.map(({ column, row, level }) => (
+    (column + row) * stepY - level * cubeHeight + cubeHeight
+  )))
+  const width = maxX - minX + margin * 2
+  const height = maxY - minY + margin * 2
+  const originX = margin - minX
+  const originY = margin - minY
+  const cubes = blocks
+    .sort((left, right) => (
+      left.column + left.row - right.column - right.row
+      || left.level - right.level
+      || left.column - right.column
+    ))
+    .map(({ column, row, level }) => {
+      const x = originX + (column - row) * stepX
+      const y = originY + (column + row) * stepY - (level + 1) * cubeHeight
+      return `<use href="#counting-cube" x="${x}" y="${y}"/>`
+    })
+    .join('')
+  const cubeFaces = `<polygon points="0,0 30,15 0,30 -30,15" fill="${palette.top}" stroke="${palette.edge}" stroke-width="1.5"/><polygon points="-30,15 0,30 0,60 -30,45" fill="${palette.left}" stroke="${palette.edge}" stroke-width="1.5"/><polygon points="30,15 0,30 0,60 30,45" fill="${palette.right}" stroke="${palette.edge}" stroke-width="1.5"/>`
+  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg"><defs><g id="counting-cube">${cubeFaces}</g></defs>${cubes}</svg>`
+}
+
+const cubeCountQuestions = cubeStackConfigs.map(({ id, heightMap, answerIndex }) => {
+  const total = heightMap.flat().reduce((sum, height) => sum + height, 0)
+  const distractors = [total - 1, total + 1, total + 2].map(String)
+  const choices: string[] = []
+  let distractorIndex = 0
+  for (let index = 0; index < 4; index += 1) {
+    if (index === answerIndex) {
+      choices.push(String(total))
+    } else {
+      const distractor = distractors[distractorIndex]
+      if (!distractor) throw new Error('Cube-count question requires three distractors.')
+      choices.push(distractor)
+      distractorIndex += 1
+    }
+  }
+
+  const answer = choices[answerIndex]
+  if (!answer) throw new Error('Cube-count question is missing its answer.')
+  const question = createQuestion(
+    id,
+    'spatial-cube-count',
+    '数一数，图中一共有多少个小正方体？',
+    answer,
+    choices,
+    `把被遮挡的方块也算上，一共有 ${total} 个小正方体。`,
+    1,
+    '🧊',
+    ['spatial', 'cube-count', 'counting', 'occlusion'],
+  )
+  const visual: SpatialVisual = {
+    kind: 'shape',
+    promptLabel: '观察前后遮挡，数出图中的全部方块。',
+    promptSvg: createCubeStackSvg(heightMap),
+  }
+
+  return { question, visual }
+})
+
+const projectColumnHeights = (heights: number[]) => {
+  const maxHeight = Math.max(...heights)
+  return Array.from({ length: maxHeight }, (_, row) => heights.map((height) => height >= maxHeight - row))
+}
+
+const createProjectionSvg = (cells: boolean[][], viewLabel: string) => {
+  const cellSize = 16
+  const padding = 5
+  const labelHeight = 16
+  const rowCount = cells.length
+  const columnCount = Math.max(...cells.map((row) => row.length))
+  const width = columnCount * cellSize + padding * 2
+  const height = rowCount * cellSize + padding * 2 + labelHeight
+  const gridTop = padding + labelHeight
+  const occupiedCells = cells.flatMap((row, rowIndex) => row.flatMap((occupied, columnIndex) => (
+    occupied
+      ? [`<rect x="${padding + columnIndex * cellSize}" y="${gridTop + rowIndex * cellSize}" width="${cellSize}" height="${cellSize}" fill="#586674"/>`]
+      : []
+  ))).join('')
+  const gridLines = [
+    ...Array.from({ length: columnCount + 1 }, (_, column) => `M${padding + column * cellSize} ${gridTop}v${rowCount * cellSize}`),
+    ...Array.from({ length: rowCount + 1 }, (_, row) => `M${padding} ${gridTop + row * cellSize}h${columnCount * cellSize}`),
+  ].join(' ')
+
+  return `<svg viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg"><text x="${width / 2}" y="12" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#52627a">${viewLabel}</text><rect x="${padding}" y="${gridTop}" width="${columnCount * cellSize}" height="${rowCount * cellSize}" fill="#fff"/>${occupiedCells}<path d="${gridLines}" fill="none" stroke="#455461" stroke-width="1.5"/></svg>`
+}
+
+type CubeProjectionConfig = { id: string; heightMap: number[][] }
+
+const cubeProjectionConfigs: CubeProjectionConfig[] = [
+  { id: 'spatial-cube-projection-001', heightMap: [[2, 2, 1]] },
+  { id: 'spatial-cube-projection-002', heightMap: [[2, 1], [0, 1]] },
+  { id: 'spatial-cube-projection-003', heightMap: [[2, 1, 0], [1, 1, 0]] },
+  { id: 'spatial-cube-projection-004', heightMap: [[2, 2, 1], [1, 1, 0]] },
+]
+
+const cubeProjectionQuestions = cubeProjectionConfigs.map(({ id, heightMap }) => {
+  const frontHeights = heightMap[0].map((_, column) => (
+    Math.max(...heightMap.map((row) => row[column]))
+  ))
+  const sideHeights = heightMap.map((row) => Math.max(...row))
+  const topProjection = heightMap.map((row) => row.map((height) => height > 0))
+  const distractorTopProjection = topProjection.map((row) => row.slice())
+  const missingCell = distractorTopProjection.flatMap((row, rowIndex) => (
+    row.map((occupied, columnIndex) => ({ occupied, rowIndex, columnIndex }))
+  )).find((cell) => !cell.occupied)
+
+  if (missingCell) {
+    distractorTopProjection[missingCell.rowIndex][missingCell.columnIndex] = true
+  } else {
+    distractorTopProjection[0]?.push(true)
+  }
+
+  const topCellCount = topProjection.flat().filter(Boolean).length
+  const question = {
+    ...createQuestion(
+      id,
+      'spatial-cube-projection',
+      '观察立体图形，选出图像的三视图（可多选）',
+      '1、2、3',
+      ['1', '2', '3', '4'],
+      `1 是正面投影，各列最高分别为 ${frontHeights.join('、')}；2 是侧面投影，各排最高分别为 ${sideHeights.join('、')}；3 是俯视图，占地 ${topCellCount} 格。4 多画了一个不存在的方格。`,
+      2,
+      '🧊',
+      ['spatial', 'cube-projection', 'isometric', 'multi-select'],
+    ),
+    answers: ['1', '2', '3'],
+  }
+  const visual: SpatialVisual = {
+    kind: 'shape',
+    promptLabel: '观察由单位小正方体搭成的立体图形。',
+    promptSvg: createCubeStackSvg(heightMap, cubeStackPalettes.blue),
+    choiceSvgs: {
+      '1': createProjectionSvg(projectColumnHeights(frontHeights), '正面'),
+      '2': createProjectionSvg(projectColumnHeights(sideHeights), '侧面'),
+      '3': createProjectionSvg(topProjection, '俯视'),
+      '4': createProjectionSvg(distractorTopProjection, '俯视'),
+    },
+  }
+
+  return { question, visual }
+})
+
+type PaperHole = { column: number; row: number }
+type PaperFoldConfig = {
+  id: string
+  columns: number
+  rows: number
+  axis: 'vertical' | 'horizontal'
+  direction: 'left' | 'right' | 'up' | 'down'
+  punch: PaperHole
+  answerIndex: number
+}
+
+const paperFoldConfigs: PaperFoldConfig[] = [
+  { id: 'spatial-paper-fold-001', columns: 6, rows: 6, axis: 'vertical', direction: 'right', punch: { column: 0, row: 1 }, answerIndex: 1 },
+  { id: 'spatial-paper-fold-002', columns: 6, rows: 6, axis: 'vertical', direction: 'left', punch: { column: 1, row: 4 }, answerIndex: 1 },
+  { id: 'spatial-paper-fold-003', columns: 6, rows: 6, axis: 'horizontal', direction: 'down', punch: { column: 4, row: 0 }, answerIndex: 0 },
+  { id: 'spatial-paper-fold-004', columns: 6, rows: 6, axis: 'horizontal', direction: 'up', punch: { column: 1, row: 2 }, answerIndex: 0 },
+]
+
+const unfoldPaperPunch = (config: PaperFoldConfig, punch: PaperHole): PaperHole[] => {
+  const unfoldedPunch = config.axis === 'vertical'
+    ? {
+      ...punch,
+      column: punch.column + (config.direction === 'right' ? config.columns / 2 : 0),
+    }
+    : {
+      ...punch,
+      row: punch.row + (config.direction === 'down' ? config.rows / 2 : 0),
+    }
+
+  return config.axis === 'vertical'
+    ? [
+      unfoldedPunch,
+      { column: config.columns - unfoldedPunch.column - 1, row: unfoldedPunch.row },
+    ]
+    : [
+      unfoldedPunch,
+      { column: unfoldedPunch.column, row: config.rows - unfoldedPunch.row - 1 },
+    ]
+}
+
+const createPaperGridMarkup = (
+  x: number,
+  y: number,
+  columns: number,
+  rows: number,
+  cellSize: number,
+  holes: PaperHole[] = [],
+  dashed = false,
+) => {
+  const width = columns * cellSize
+  const height = rows * cellSize
+  const fill = dashed ? 'none' : '#fffdf7'
+  const dashPattern = dashed ? ' stroke-dasharray="3 3"' : ''
+  const gridLines = [
+    ...Array.from({ length: columns + 1 }, (_, column) => `M${x + column * cellSize} ${y}v${height}`),
+    ...Array.from({ length: rows + 1 }, (_, row) => `M${x} ${y + row * cellSize}h${width}`),
+  ].join(' ')
+  const holeMarks = holes.map(({ column, row }) => (
+    `<circle cx="${x + (column + 0.5) * cellSize}" cy="${y + (row + 0.5) * cellSize}" r="${cellSize * 0.13}" fill="#27304a"/>`
+  )).join('')
+
+  return `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${fill}" stroke="#707b99" stroke-width="1.5"${dashPattern}/><path d="${gridLines}" fill="none" stroke="#c6cbd8" stroke-width="0.8"${dashPattern}/>${holeMarks}`
+}
+
+const createPaperFoldPromptSvg = (config: PaperFoldConfig) => {
+  const cellSize = 15
+  const paperX = 18
+  const paperY = 24
+  const foldedColumns = config.axis === 'vertical' ? config.columns / 2 : config.columns
+  const foldedRows = config.axis === 'horizontal' ? config.rows / 2 : config.rows
+  const resultPaperX = 270
+  const resultPaperY = paperY
+  const foldedX = resultPaperX + (config.direction === 'right' ? foldedColumns * cellSize : 0)
+  const foldedY = resultPaperY + (config.direction === 'down' ? foldedRows * cellSize : 0)
+  const foldLine = config.axis === 'vertical'
+    ? `<path d="M${paperX + config.columns / 2 * cellSize} ${paperY}v${config.rows * cellSize}" fill="none" stroke="#e28c72" stroke-width="2" stroke-dasharray="5 4"/>`
+    : `<path d="M${paperX} ${paperY + config.rows / 2 * cellSize}h${config.columns * cellSize}" fill="none" stroke="#e28c72" stroke-width="2" stroke-dasharray="5 4"/>`
+  const arrowPath = config.direction === 'right'
+    ? 'M148 68h74m-12-8 12 8-12 8'
+    : config.direction === 'left'
+      ? 'M222 68h-74m12-8-12 8 12 8'
+      : config.direction === 'down'
+        ? 'M190 38v60m-8-12 8 12 8-12'
+        : 'M190 98V38m-8 12 8-12 8 12'
+  const foldDirectionLabel = {
+    left: '向左折',
+    right: '向右折',
+    up: '向上折',
+    down: '向下折',
+  }[config.direction]
+  const foldedPunch = `<circle cx="${foldedX + (config.punch.column + 0.5) * cellSize}" cy="${foldedY + (config.punch.row + 0.5) * cellSize}" r="2.4" fill="#27304a"/>`
+
+  return `<svg viewBox="0 0 370 160" xmlns="http://www.w3.org/2000/svg">${createPaperGridMarkup(paperX, paperY, config.columns, config.rows, cellSize)}${foldLine}<path d="${arrowPath}" fill="none" stroke="#66708d" stroke-width="2"/><text x="185" y="122" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#58627d">${foldDirectionLabel}</text>${createPaperGridMarkup(resultPaperX, resultPaperY, config.columns, config.rows, cellSize, [], true)}${createPaperGridMarkup(foldedX, foldedY, foldedColumns, foldedRows, cellSize)}${foldedPunch}<text x="${paperX + config.columns * cellSize / 2}" y="138" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#58627d">折叠前</text><text x="${resultPaperX + config.columns * cellSize / 2}" y="138" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#58627d">折叠打孔后</text></svg>`
+}
+
+const createPaperFoldChoiceSvg = (config: PaperFoldConfig, holes: PaperHole[]) => (
+  `<svg viewBox="0 0 132 132" xmlns="http://www.w3.org/2000/svg">${createPaperGridMarkup(18, 18, config.columns, config.rows, 16, holes)}</svg>`
+)
+
+const paperFoldQuestions = paperFoldConfigs.map((config) => {
+  const correctHoles = unfoldPaperPunch(config, config.punch)
+  const foldSpan = (config.axis === 'vertical' ? config.columns : config.rows) / 2
+  const foldCoordinate = config.axis === 'vertical' ? config.punch.column : config.punch.row
+  const alternateFoldCoordinate = foldCoordinate === foldSpan - 1 ? 0 : foldSpan - 1
+  const alternatePunch = config.axis === 'vertical'
+    ? { ...config.punch, column: alternateFoldCoordinate }
+    : { ...config.punch, row: alternateFoldCoordinate }
+  const shiftedPunch = config.axis === 'vertical'
+    ? { ...config.punch, row: (config.punch.row + 1) % config.rows }
+    : { ...config.punch, column: (config.punch.column + 1) % config.columns }
+  const distractors = [
+    unfoldPaperPunch(config, alternatePunch),
+    unfoldPaperPunch(config, shiftedPunch),
+    [correctHoles[0]],
+  ]
+  const options: PaperHole[][] = []
+  let distractorIndex = 0
+  for (let index = 0; index < 4; index += 1) {
+    if (index === config.answerIndex) {
+      options.push(correctHoles)
+    } else {
+      const distractor = distractors[distractorIndex]
+      if (!distractor) throw new Error('Paper-fold question requires two distractors.')
+      options.push(distractor)
+      distractorIndex += 1
+    }
+  }
+
+  const answer = String.fromCharCode(65 + config.answerIndex)
+  const question = createQuestion(
+    config.id,
+    'spatial-paper-fold',
+    '纸按图示方向对折后打一个孔。展开纸后，孔会在哪里？',
+    answer,
+    ['A', 'B', 'C', 'D'],
+    `打孔会穿过折叠后重叠的两层纸；展开后，孔会出现在折痕两侧的对应位置。`,
+    1,
+    '📄',
+    ['spatial', 'paper-fold', 'punching', 'reflection'],
+  )
+  const choiceSvgs = options.reduce<Record<string, string>>((result, holes, index) => {
+    result[String.fromCharCode(65 + index)] = createPaperFoldChoiceSvg(config, holes)
+    return result
+  }, {})
+  const visual: SpatialVisual = {
+    kind: 'shape',
+    promptLabel: '橙色虚线是折痕，灰色虚线表示折叠前纸张范围，黑点是打孔位置。',
+    promptSvg: createPaperFoldPromptSvg(config),
+    choiceSvgs,
+  }
+
+  return { question, visual }
 })
 
 export const mathQuestions: MathQuestion[] = [
@@ -142,11 +714,23 @@ export const mathQuestions: MathQuestion[] = [
   createQuestion('spatial-028', 'spatial-path', '按路线上、上、右行走，最后在哪个方向？', '右上方', ['左上方', '右上方', '右下方', '原地'], '先向上两步，再向右一步，所以会到右上方。', 2, '🗺️', ['spatial', 'path', 'route']),
   createQuestion('spatial-029', 'spatial-path', '按路线右、右、下行走，最后更靠近哪里？', '右下角', ['左上角', '右下角', '左下角', '中间'], '走两步向右，再下一步，所以位置在右下方向。', 2, '🗺️', ['spatial', 'path', 'route']),
   createQuestion('spatial-030', 'spatial-path', '按路线左、左、上行走，最后停在哪边？', '左上', ['右上', '左上', '右下', '正下'], '先到左边，再往上，所以最后在左上方。', 2, '🗺️', ['spatial', 'path', 'route']),
-
+  ...cubeFoldQuestions.map(({ question }) => question),
+  ...cubeCountQuestions.map(({ question }) => question),
+  ...cubeProjectionQuestions.map(({ question }) => question),
+  ...paperFoldQuestions.map(({ question }) => question),
   createQuestion('logic-001', 'logic-pattern', '2, 4, 6, 8, ?', '10', ['9', '10', '11', '12'], '每次加 2，所以下一个是 10。', 1, '🔢', ['logic', 'pattern']),
   createQuestion('logic-002', 'logic-pattern', '1, 3, 5, 7, ?', '9', ['8', '9', '10', '11'], '每次加 2，所以下一个是 9。', 1, '🧩', ['logic', 'pattern']),
   createQuestion('logic-003', 'logic-pattern', '🍓 🍌 🍓 🍌 🍓 ?', '🍌', ['🍎', '🍌', '🍇', '🍉'], '草莓和香蕉轮流出现，所以下一个是香蕉。', 1, '🍓', ['logic', 'pattern']),
   createQuestion('logic-004', 'logic-pattern', '🔴 🔵 🔴 🔵 ?', '🔴', ['🟢', '🟡', '🔴', '⚫'], '红蓝重复出现，所以下一个是红色。', 1, '🔴', ['logic', 'pattern']),
+  createQuestion('logic-013', 'logic-pattern', '按规律找答案', '6', ['3', '4', '6', '8'], '每行第一个乘数增加 1，结果也增加 2，所以答案是 6。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['1 × 2', '2'], ['2 × 2', '4'], ['3 × 2', '?']]),
+  createQuestion('logic-014', 'logic-pattern', '按规律找答案', '12', ['9', '10', '12', '15'], '每行第一个乘数增加 1，结果也增加 3，所以答案是 12。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['2 × 3', '6'], ['3 × 3', '9'], ['4 × 3', '?']]),
+  createQuestion('logic-015', 'logic-pattern', '按规律找答案', '12', ['8', '10', '12', '16'], '每行第一个乘数增加 1，结果也增加 4，所以答案是 12。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['1 × 4', '4'], ['2 × 4', '8'], ['3 × 4', '?']]),
+  createQuestion('logic-016', 'logic-pattern', '按规律找答案', '20', ['15', '18', '20', '25'], '每行第一个乘数增加 1，结果也增加 5，所以答案是 20。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['2 × 5', '10'], ['3 × 5', '15'], ['4 × 5', '?']]),
+  createQuestion('logic-017', 'logic-pattern', '按规律找答案', '9', ['6', '8', '9', '12'], '每行第一个乘数增加 1，结果也增加 3，所以答案是 9。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['1 × 3', '3'], ['2 × 3', '6'], ['3 × 3', '?']]),
+  createQuestion('logic-018', 'logic-pattern', '按规律找答案', '10', ['8', '10', '12', '14'], '每行第一个乘数增加 1，结果也增加 2，所以答案是 10。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['3 × 2', '6'], ['4 × 2', '8'], ['5 × 2', '?']]),
+  createQuestion('logic-019', 'logic-pattern', '按规律找答案', '16', ['12', '14', '16', '20'], '每行第一个乘数增加 1，结果也增加 4，所以答案是 16。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['2 × 4', '8'], ['3 × 4', '12'], ['4 × 4', '?']]),
+  createQuestion('logic-020', 'logic-pattern', '按规律找答案', '15', ['10', '12', '15', '20'], '每行第一个乘数增加 1，结果也增加 5，所以答案是 15。', 1, '✖️', ['logic', 'pattern', 'multiplication'], [['1 × 5', '5'], ['2 × 5', '10'], ['3 × 5', '?']]),
+  createQuestion('logic-021', 'logic-pattern', '观察乘法规律，问号处是多少？', '18', ['12', '16', '18', '24'], '每行第一个乘数增加 1，结果也增加 6，所以答案是 18。', 2, '✖️', ['logic', 'pattern', 'multiplication'], [['1 × 6', '6'], ['2 × 6', '12'], ['3 × 6', '?']]),
   createQuestion('logic-005', 'logic-compare', '35 和 53，哪个更大？', '53', ['35', '53', '一样大', '不能比较'], '先看十位，5 个十比 3 个十大，所以 53 更大。', 1, '🏆', ['logic', 'compare']),
   createQuestion('logic-006', 'logic-compare', '18 + 5 和 20，哪个更大？', '18 + 5', ['18 + 5', '20', '一样大', '都不对'], '18 + 5 = 23，23 比 20 大。', 2, '📈', ['logic', 'compare']),
   createQuestion('logic-007', 'logic-classify', '苹果、香蕉、汽车，哪个不一样？', '汽车', ['苹果', '香蕉', '汽车', '都一样'], '苹果和香蕉是水果，汽车不是。', 1, '🚗', ['logic', 'classify']),
@@ -165,6 +749,10 @@ export const mathTopicLabels: Record<MathTopic, string> = {
   'spatial-direction': '方向判断',
   'spatial-mirror': '镜像对称',
   'spatial-shape': '图形补全',
+  'spatial-cube-fold': '正方体展开与折叠',
+  'spatial-cube-count': '数一数小正方体',
+  'spatial-cube-projection': '立体图形三视图',
+  'spatial-paper-fold': '折纸打孔',
   'spatial-position': '空间位置',
   'spatial-path': '路线规划',
   'logic-pattern': '找规律',
@@ -389,4 +977,8 @@ export const spatialQuestionVisuals: Record<string, SpatialVisual> = {
     promptLabel: '看路线：左、左、上。',
     promptSvg: '<svg viewBox="0 0 220 180" xmlns="http://www.w3.org/2000/svg"><g stroke="#cfe2ff" stroke-width="4"><path d="M40 30v120M90 30v120M140 30v120M190 30v120M40 30h150M40 80h150M40 130h150M40 150h150"/></g><circle cx="165" cy="105" r="12" fill="#ffd77b"/><path d="M165 105H65V55" fill="none" stroke="#4d78c9" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   },
+  ...Object.fromEntries(cubeFoldQuestions.map(({ question, visual }) => [question.id, visual])),
+  ...Object.fromEntries(cubeCountQuestions.map(({ question, visual }) => [question.id, visual])),
+  ...Object.fromEntries(cubeProjectionQuestions.map(({ question, visual }) => [question.id, visual])),
+  ...Object.fromEntries(paperFoldQuestions.map(({ question, visual }) => [question.id, visual])),
 }
